@@ -5,12 +5,11 @@ import ApplicationServices
 import CoreVideo
 import IOKit
 import IOKit.usb
-import Network
 
 let env = ProcessInfo.processInfo.environment
 let testing = env["SIDE_TEST"] != nil          // moving test picture, no extra screens, input only logged
 let folder = env["SIDE_FOLDER"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Side Screens")
-let pagePort = UInt16(env["SIDE_PORT"] ?? "") ?? 47900
+let linkPort = UInt16(env["SIDE_PORT"] ?? "") ?? 41731
 let leaveDelay = testing ? 4.0 : 15.0          // a quick reconnect keeps the screens
 
 let logFile: FileHandle? = {
@@ -30,32 +29,24 @@ func setting(_ name: String) -> String? {
     return (try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-/// The Mac's own Tailscale address. Listening only there keeps the picture and the keys encrypted and off the local network.
-func tailscaleAddress() -> String? {
-    var list: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&list) == 0 else { return nil }
-    defer { freeifaddrs(list) }
-    for p in sequence(first: list, next: { $0?.pointee.ifa_next }) {
-        guard let a = p?.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET), String(cString: p!.pointee.ifa_name).hasPrefix("utun") else { continue }
-        let ip = a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
-        if ip >> 22 == (100 << 24 | 64 << 16) >> 22 { return "\(ip >> 24).\(ip >> 16 & 255).\(ip >> 8 & 255).\(ip & 255)" }
-    }
-    return nil
+/// Two hex numbers such as "1234:abcd" from a settings file.
+func hexPair(_ name: String) -> (Int, Int)? {
+    let p = (setting(name) ?? "").split(separator: ":").compactMap { Int($0, radix: 16) }
+    return p.count == 2 ? (p[0], p[1]) : nil
 }
 
 /// One connected viewer window.
 final class Client {
-    let link: NWConnection
+    let link: Channel
     private let lock = NSLock()
     private var waiting = 0, skipping = false
     private var sent = 0, dropped = 0, since = hostSeconds()
     var onRoom: (() -> Void)?
-    init(_ c: NWConnection) { link = c }
+    init(_ c: Channel) { link = c }
 
     /// Tells the PC window why there is no picture.
     func hold() {
-        link.send(content: Data("Your keyboard and mouse are on the Mac\nThe picture comes back when they return to this PC.".utf8),
-                  contentContext: .init(identifier: "t", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]), completion: .idempotent)
+        link.send(.state, Data("Your keyboard and mouse are on the Mac\nThe picture comes back when they return to this PC.".utf8))
     }
 
     /// Pictures per second sent since the last time this was asked, and how many were dropped.
@@ -76,12 +67,11 @@ final class Client {
         lock.unlock()
         var out = Data([key ? 1 : 0]); withUnsafeBytes(of: (time * 1000).bitPattern.littleEndian) { out.append(contentsOf: $0) }
         out += d
-        link.send(content: out, contentContext: .init(identifier: "v", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]),
-                  completion: .contentProcessed { [weak self] _ in
+        link.send(.picture, out) { [weak self] in
             guard let self else { return }
             self.lock.lock(); self.waiting -= d.count; let retry = self.skipping && self.waiting < 300_000; self.lock.unlock()
             if retry { self.onRoom?() }
-        })
+        }
     }
 }
 
@@ -178,25 +168,29 @@ func crop(_ from: CVPixelBuffer, _ x: Int, _ w: Int, _ h: Int) -> CVPixelBuffer?
     return out
 }
 
-/// Tells which computer the keyboard is on, from the same USB device as the one-press monitor switch.
+/// Optional: tells which computer the keyboard is on, for people whose USB switch moves it between the two.
+/// The keyboard is named in the settings file "switch_keyboard" (vendor:product in hex). Without it, the PC gets the picture whenever it connects.
 /// macOS reports when it arrives or leaves. It is never opened, so this can't see keys.
 final class Desktop {
-    private(set) var here = true
+    private(set) var here = false
+    private let keyboard = hexPair("switch_keyboard")
     private var check: DispatchWorkItem?
     private let port = IONotificationPortCreate(kIOMainPortDefault)
     var onChange: (() -> Void)?
     private var match: NSMutableDictionary {
         let m = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
-        m["idVendor"] = 0x3434; m["idProduct"] = 0x10F3; return m
+        m["idVendor"] = keyboard?.0; m["idProduct"] = keyboard?.1; return m
     }
     private func look() -> Bool {
         if testing { return (try? String(contentsOf: folder.appendingPathComponent("keyboard"), encoding: .utf8))?.hasPrefix("1") ?? false }
         let s = IOServiceGetMatchingService(kIOMainPortDefault, match); defer { IOObjectRelease(s) }; return s != 0
     }
-    /// Away from the desk this is just a MacBook. The G9 stays connected to the Mac while it shows the PC.
-    static var monitor: Bool { testing || Windows.online().contains { CGDisplayVendorNumber($0) == 0x4C2D } }
+    /// Optional: only when this monitor is connected ("switch_monitor", its vendor in hex). Away from the desk a MacBook then stays as it is.
+    private static let maker = setting("switch_monitor").flatMap { UInt32($0, radix: 16) }
+    static var monitor: Bool { testing || maker == nil || Windows.online().contains { CGDisplayVendorNumber($0) == maker } }
 
     func start() {
+        guard testing || keyboard != nil else { return }
         here = look(); log("keyboard on the Mac: \(here)")
         if testing { let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self.map { if $0.look() != $0.here { $0.changed() } } }; RunLoop.main.add(t, forMode: .common); return }
         CFRunLoopAddSource(CFRunLoopGetMain(), IONotificationPortGetRunLoopSource(port).takeUnretainedValue(), .commonModes)
@@ -221,16 +215,24 @@ final class Desktop {
     private func set(_ now: Bool) { if now != here { here = now; log("keyboard on the Mac: \(now)"); onChange?() } }
 }
 
+/// A wide screen with its two sides filled in.
+func menuIcon() -> NSImage {
+    let i = NSImage(size: NSSize(width: 22, height: 16), flipped: false) { _ in
+        NSColor.black.set()
+        let o = NSBezierPath(roundedRect: NSRect(x: 0.75, y: 2.75, width: 20.5, height: 10.5), xRadius: 2.6, yRadius: 2.6); o.lineWidth = 1.5; o.stroke()
+        for x in [2.6, 15.0] { NSBezierPath(roundedRect: NSRect(x: x, y: 4.6, width: 4.4, height: 6.8), xRadius: 1, yRadius: 1).fill() }
+        return true
+    }
+    i.isTemplate = true; i.accessibilityDescription = "Side Screens"; return i
+}
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let sides = [Side("left", 0), Side("right", 1)]
     let windows = Windows(file: folder.appendingPathComponent("window places")), desk = Desk(), desktop = Desktop()
     var item: NSStatusItem!
-    var listeners: [NWListener] = []
     var stats: [String: String] = [:]
-    var token = setting("token") ?? ""   // the old shared key, only until the PC connects with its own key once
-    let pc = setting("pc") ?? "", node = setting("pc_node") ?? ""
-    let trust = Trust(folder: folder, pcKey: setting("pc_key") ?? "")
-    var greeting = 0
+    let link = Link(folder: folder, port: linkPort, local: testing && env["SIDE_NETWORK"] == nil)
+    lazy var pairing = PairingWindow(link)
 
     func applicationDidFinishLaunching(_ n: Notification) {
         if testing {
@@ -240,7 +242,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else {
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            item.button?.image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "Side Screens")
+            item.button?.image = menuIcon()
             item.menu = NSMenu(); item.menu?.delegate = self
             if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
             AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
@@ -252,119 +254,50 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !flags.contains(.beginConfigurationFlag) { Unmanaged<App>.fromOpaque(me!).takeUnretainedValue().update(after: 1.5) }
         }, Unmanaged.passUnretained(self).toOpaque())
         if windows.pending { log("putting windows back after an unexpected end"); busy = true; windows.restore { self.busy = false; self.update() } }
-        desk.onEnd = { [weak self] in self?.now = .none; self?.desk.stop(); self?.sides.forEach { $0.client?.link.cancel() } }
-        listen()
+        desk.onEnd = { [weak self] in self?.now = .none; self?.desk.stop(); self?.sides.forEach { $0.client?.link.end() } }
+        link.onViewer = { [weak self] in self?.accept($0, $1) }
+        link.onNewPair = { [weak self] in self?.sides.forEach { $0.client?.link.end() } }
+        if testing { testPairing() }
     }
 
     // MARK: connections
 
-    func listen() {
-        guard let trust, !pc.isEmpty, let ip = env["SIDE_BIND"] ?? tailscaleAddress() else {
-            log("waiting: no Tailscale address or no settings yet"); DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.listen() }; return
-        }
-        log("this Mac's public key: \(trust.publicKey)")
-        for (port, ws) in [(pagePort, false), (pagePort + 1, true)] {
-            let tcp = NWProtocolTCP.Options(); tcp.noDelay = true; tcp.enableKeepalive = true; tcp.keepaliveIdle = 5; tcp.keepaliveInterval = 2; tcp.keepaliveCount = 3
-            let p = NWParameters(tls: nil, tcp: tcp)
-            p.allowLocalEndpointReuse = true
-            p.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: port)!)
-            if ws {
-                let o = NWProtocolWebSocket.Options(); o.autoReplyPing = true; o.maximumMessageSize = 4096
-                p.defaultProtocolStack.applicationProtocols.insert(o, at: 0)
-            }
-            guard let l = try? NWListener(using: p) else { log("cannot listen on \(port)"); continue }
-            l.newConnectionHandler = { [weak self] c in
-                guard let self, case .hostPort(let host, _) = c.endpoint, "\(host)".split(separator: "%").first.map(String.init) == self.pc else {
-                    log("refused a connection that isn't from the PC"); c.cancel(); return
-                }
-                // The PC only looks whether this port answers, to see if the Mac is awake.
-                guard ws else { c.start(queue: .main); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { c.cancel() }; return }
-                guard self.greeting < 4 else { log("refused: too many connections at once"); c.cancel(); return }
-                self.greeting += 1
-                isPC(env["SIDE_WHOIS"] ?? self.pc, node: self.node) { ok in
-                    guard ok else { self.greeting -= 1; log("refused: Tailscale says this isn't the paired PC"); c.cancel(); return }
-                    c.start(queue: .main); self.greet(c)
-                }
-            }
-            l.stateUpdateHandler = { [weak self, weak l] st in
-                if case .ready = st { log("listening on port \(port)") }
-                if case .failed(let e) = st {
-                    log("port \(port) failed: \(e)"); l?.cancel()
-                    guard let self else { return }
-                    self.listeners.forEach { $0.cancel() }; if !self.listeners.isEmpty { self.listeners = []; DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.listen() } }
-                }
-            }
-            l.start(queue: .main); listeners.append(l)
-        }
+    /// Tests pair by typing: "pair", then "yes" or "no".
+    func testPairing() {
+        link.onPairing = { log("pairing: \($0)") }
+        DispatchQueue.global().async { while let l = readLine() { DispatchQueue.main.async { switch l { case "pair": self.link.openPairing(); case "yes": self.link.answer(true); case "no": self.link.answer(false); case "forget": self.forget(); default: break } } } }
     }
+    @objc func openPairing() { pairing.open() }
+    @objc func forget() { link.forget() }
 
     func json(_ d: Data?) -> [String: Any]? { d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
 
-    /// Both computers prove who they are before any picture is sent or any input accepted.
-    func greet(_ c: NWConnection) {
-        var done = false
-        func end(_ why: String?) { guard !done else { return }; done = true; greeting -= 1; if let why { log("refused a viewer: \(why)"); c.cancel() } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { end("no proof within 5 seconds") }
-        c.receiveMessage { [weak self] d, _, _, _ in
-            guard let self, !done else { return }
-            guard let m = self.json(d), let side = self.sides.first(where: { $0.name == m["side"] as? String }),
-                  let w = m["w"] as? Int, let h = m["h"] as? Int, (480...2560).contains(w), (480...2160).contains(h) else { end("wrong side or size"); return }
-            guard m["v"] as? Int == 2 else {
-                guard m["v"] == nil, self.token.count >= 32, m["token"] as? String == self.token else { end("wrong or retired key"); return }
-                end(nil); self.accept(c, side, w, h, "old key"); return
-            }
-            guard let trust = self.trust, let n = m["nonce"] as? String, Trust.isNonce(n) else { end("bad first message"); return }
-            let hello = Trust.Hello(mine: Trust.nonce(), theirs: n, side: side.name, w: w, h: h)
-            guard let sig = trust.sign(hello), let out = try? JSONSerialization.data(withJSONObject: ["v": 2, "nonce": hello.mine, "sig": sig]) else { end("the Mac couldn't sign"); return }
-            c.send(content: out, contentContext: .init(identifier: "h", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]), completion: .idempotent)
-            c.receiveMessage { d, _, _, _ in
-                guard !done else { return }
-                guard let s = self.json(d)?["sig"] as? String, trust.check(s, hello) else { end("wrong signature"); return }
-                end(nil); self.retireOldKey(); self.accept(c, side, w, h, "own key")
-            }
-        }
-    }
-
-    /// The PC has its own key now, so the shared one is refused from here on.
-    func retireOldKey() {
-        guard !token.isEmpty else { return }
-        token = ""
-        try? FileManager.default.removeItem(at: folder.appendingPathComponent("token"))
-        log(setting("token") == nil ? "old key deleted" : "old key could NOT be deleted")
-    }
-
-    func accept(_ c: NWConnection, _ side: Side, _ w: Int, _ h: Int, _ how: String) {
-        guard testing || CGPreflightScreenCaptureAccess() else { log("Screen Recording isn't allowed yet"); c.cancel(); return }
-        let old = side.client; let client = Client(c)
-        side.client = client; old?.link.cancel()
+    /// A window on the paired PC. Both computers have already proved who they are.
+    func accept(_ c: Channel, _ r: Link.Request) {
+        guard testing || CGPreflightScreenCaptureAccess() else { log("Screen Recording isn't allowed yet"); c.end(); return }
+        let side = sides[r.side], old = side.client, client = Client(c)
+        side.client = client; old?.link.end()
         client.onRoom = { [weak side] in side?.key() }
-        c.stateUpdateHandler = { [weak self, weak side, weak client] st in
-            switch st { case .failed, .cancelled: if let side, side.client === client { self?.left(side) }; default: break }
-        }
-        log("\(side.name): PC connected, \(w)x\(h), \(how)")
-        side.stop(); side.size = (w & ~1, h & ~1)
+        c.onEnd = { [weak self, weak side, weak client] in if let side, let client, side.client === client { self?.left(side) } }
+        c.onMessage = { [weak self, weak side, weak client] kind, d in if let side, let client, side.client === client, kind == .input { self?.got(d, side, client) } }
+        log("\(side.name): PC connected, \(r.width)x\(r.height)")
+        side.stop(); side.size = (r.width & ~1, r.height & ~1)
+        c.start()
         if desktop.here { client.hold() }
         update(after: 0.7)   // both windows report their size within a moment of each other
-        read(c, side, client)
     }
 
-    func read(_ c: NWConnection, _ side: Side, _ client: Client) {
-        c.receiveMessage { [weak self] d, _, _, e in
-            guard let self, side.client === client else { return }
-            guard e == nil, let d, !d.isEmpty else { c.cancel(); self.left(side); return }
-            if let m = self.json(d) {
-                switch m["t"] as? String {
-                case "key": side.key()
-                case "s":   // once every few seconds: how the viewer is doing
-                    let lag = hostSeconds() * 1000 - ((m["at"] as? NSNumber)?.doubleValue ?? 0)
-                    let s = "\(m["fps"] ?? 0) pictures/s, \(String(format: "%.1f", lag)) ms from capture to shown and back"
-                    self.stats[side.name] = s; log("\(side.name): \(s), \(client.rate())")
-                default: let b = self.desk.bounds
-                    guard self.desk.running, b.width > 0 else { break }
-                    side.input.handle(m, bounds: CGRect(x: b.minX + CGFloat(side.x), y: b.minY, width: CGFloat(side.size.w), height: CGFloat(side.size.h)), all: b)
-                }
-            }
-            self.read(c, side, client)
+    func got(_ d: Data, _ side: Side, _ client: Client) {
+        guard let m = json(d) else { return }
+        switch m["t"] as? String {
+        case "key": side.key()
+        case "s":   // once every few seconds: how the viewer is doing
+            let lag = hostSeconds() * 1000 - ((m["at"] as? NSNumber)?.doubleValue ?? 0)
+            let s = "\((m["fps"] as? NSNumber)?.intValue ?? 0) pictures/s, \(String(format: "%.1f", lag)) ms from capture to shown and back"
+            stats[side.name] = s; log("\(side.name): \(s), \(client.rate())")
+        default: let b = desk.bounds
+            guard desk.running, b.width > 0 else { return }
+            side.input.handle(m, bounds: CGRect(x: b.minX + CGFloat(side.x), y: b.minY, width: CGFloat(side.size.w), height: CGFloat(side.size.h)), all: b)
         }
     }
 
@@ -409,7 +342,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func toSides(_ to: Layout, _ w: Int, _ h: Int, _ done: @escaping (Bool) -> Void) {
         let go = {
-            guard self.desk.start(w, h) else { self.sides.forEach { $0.client?.link.cancel() }; self.desk.stop(); self.wait(5) { done(false) }; return }
+            guard self.desk.start(w, h) else { self.sides.forEach { $0.client?.link.end() }; self.desk.stop(); self.wait(5) { done(false) }; return }
             self.now = to; self.connect()
             if testing { self.wait(0.5) { done(true) }; return }
             self.wait(1) {
@@ -419,9 +352,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard self.desk.running, let v = self.area() else { done(false); return }
                     self.desk.aim()
                     self.windows.fit(v) {
-                        // With both sides on, Discord goes left and Spotify right.
+                        // Optional: the apps named in "left_app" and "right_app" (bundle ids) take their own side.
                         if case .sides(let on, _, _) = self.now, on.count == 2 {
-                            for (i, app) in ["com.hnc.Discord", "com.spotify.client"].enumerated() { self.bring(NSRunningApplication.runningApplications(withBundleIdentifier: app).first, i) }
+                            for (i, f) in ["left_app", "right_app"].enumerated() { if let app = setting(f) { self.bring(NSRunningApplication.runningApplications(withBundleIdentifier: app).first, i) } }
                         }
                         done(true)
                     }
@@ -465,9 +398,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func add(_ t: String, _ a: Selector? = nil, tag: Int = 0) { let i = menu.addItem(withTitle: t, action: a, keyEquivalent: ""); i.target = self; i.tag = tag }
         if !CGPreflightScreenCaptureAccess() { add("Allow Screen Recording…", #selector(openScreen)) }
         if !AXIsProcessTrusted() { add("Allow Accessibility…", #selector(openAX)) }
-        for s in sides { add("\(s.name.capitalized) side: \(s.client == nil ? "waiting for the PC" : stats[s.name] ?? "connected")") }
+        if link.lost { add("The pairing was lost. Pair a PC again.") }
+        for s in sides where link.isPaired { add("\(s.name.capitalized) side: \(s.client == nil ? "waiting for the PC" : stats[s.name] ?? "connected")") }
         menu.addItem(.separator())
         for s in sides where desk.id != 0 && s.client != nil { add("Move Front Window to \(s.name.capitalized) Side", #selector(bringFront), tag: s.index) }
+        add(link.isPaired ? "Pair Another PC…" : "Pair a PC…", #selector(openPairing))
+        if link.isPaired || link.lost { add("Forget This PC", #selector(forget)) }
         add("Quit Side Screens", #selector(quit))
     }
     @objc func bringFront(_ i: NSMenuItem) { bring(NSWorkspace.shared.frontmostApplication, i.tag) }

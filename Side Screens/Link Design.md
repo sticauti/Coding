@@ -8,7 +8,7 @@ Goal: a Mac screen in a window on a PC, over the home network, with no other sof
 - The Mac announces itself on the local network with Bonjour, service `_macwindow._tcp`. The record holds only a protocol version and a random device id. The name shown is the Mac's own computer name, and only while its pairing window is open.
 - The PC looks with Windows' built-in DNS-SD calls (`DnsServiceBrowse`). If nothing is found, an address can be typed. The PC searches only while connecting and never listens.
 - After pairing, the PC finds the Mac by the random id, so a changed address doesn't matter.
-- One TCP port for everything. The Mac accepts private and link-local addresses only.
+- One TCP port for everything. The Mac listens only when a PC is paired or its pairing window is open, over IPv4, and accepts private and link-local addresses only.
 
 ## Keys
 - Each computer makes its own lasting P-256 signing key: Secure Enclave on the Mac, security chip (TPM) on the PC. If a PC has no usable chip, a Windows software key marked non-exportable, and the app says so.
@@ -16,8 +16,8 @@ Goal: a Mac screen in a window on a PC, over the home network, with no other sof
 
 ## Pairing, once
 1. The person opens "Pair" on both computers. Pairing is off at all other times and closes after two minutes.
-2. PC -> Mac: a commitment, SHA-256 of (PC public key, PC one-time key, PC random 32 bytes).
-3. Mac -> PC: Mac public key, Mac one-time key, Mac random 32 bytes.
+2. PC -> Mac: a commitment, SHA-256 of (PC public key, PC random 32 bytes).
+3. Mac -> PC: Mac public key, Mac random 32 bytes.
 4. PC -> Mac: the values it committed to. The Mac checks them against the commitment.
 5. Both show the same 6-digit number, made from a hash of everything above. The person checks they match and confirms on **both** computers. Both computers also sign the exchange with their lasting keys, so neither can offer a key it doesn't hold. Only then does each save the other's public key.
 The commitment stops an attacker in the middle from searching for a matching number. Three failed or cancelled tries close pairing.
