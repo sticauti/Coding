@@ -42,6 +42,7 @@ final class Channel {
     private let c: NWConnection
     private var out: Wire.Box, `in`: Wire.Box
     private var over = false, heard = Date(), timer: Timer?
+    private let patience = Double(setting("silence") ?? "") ?? 15   // seconds
     var onMessage: ((Kind, Data) -> Void)?, onEnd: (() -> Void)?
 
     fileprivate init(_ c: NWConnection, out: Wire.Box, in i: Wire.Box) { self.c = c; self.out = out; self.in = i }
@@ -52,9 +53,9 @@ final class Channel {
         // Someone in the middle could hold messages back. If the PC stays silent, let go of everything.
         let t = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if Date().timeIntervalSince(self.heard) > 15 { log("the PC went silent"); self.end() } else { self.send(.ping, Data()) }
+            if Date().timeIntervalSince(self.heard) > self.patience { log("the PC went silent"); self.end() } else { self.send(.ping, Data()) }
         }
-        timer = t; RunLoop.main.add(t, forMode: .common)
+        timer = t; RunLoop.main.add(t, forMode: .common); send(.ping, Data())
     }
     func send(_ kind: Kind, _ d: Data, done: (() -> Void)? = nil) {
         var m = Data(capacity: d.count + 1); m.append(kind.rawValue); m.append(d)
