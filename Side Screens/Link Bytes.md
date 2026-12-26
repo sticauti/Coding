@@ -33,5 +33,24 @@ From here every body is encrypted: AES-256-GCM, nonce = 4 zero bytes | counter (
 
 The Mac first checks that PCpub is the paired key, then the signature, and only then sends 4. The PC accepts nothing before 4 is checked. Any failure closes the connection without a reason; the reason goes in the local log. All of this must finish within 5 seconds.
 
+## Exact body sizes before proof
+Refuse anything else. Pairing: 34, 98, 161, 65. Connection steps 1 and 2: 103, 98. Steps 3 and 4 after decryption: 129, 65.
+
+## Messages after proof (first byte, hex)
+- `10` picture, Mac -> PC: first flag (1) | time (8) | H.264
+- `11` state text, Mac -> PC
+- `12` input JSON, PC -> Mac
+- `13` ping, `14` pong, either way
+
+## Finding the Mac
+- Bonjour `_macwindow._tcp`, text fields `v=1` and `id=` 32 hex characters, made at random once. The port is the one in the record, the same for pairing and connecting. Default 41731, also used for a typed address.
+- The PC takes the id from the record the person picked. It is only a hint for finding the Mac again; the key decides.
+- One connection per window, so two for left and right. At most 4 unproven connections in all, and 2 per address.
+
+## What others can see
+Someone listening sees only random bytes after connection step 2. Someone pretending to be the Mac can get the PC's public key and one signature, which is useless elsewhere because T covers both one-time keys.
+
+If one person confirms the number and the other declines, only one computer thinks it is paired. If the Mac closes at connection step 4, the PC suggests pairing again.
+
 ## Test values
 `Link Test Values.json`. Its private keys are made from public text and are for tests only. Signatures differ every time they are made, so check the ones given instead of comparing.
