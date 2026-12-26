@@ -1,0 +1,27 @@
+ <svg viewBox="0 0 880 330" aria-hidden="true">
+  <defs>
+   <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3a86"/><stop offset=".38" stop-color="#9a5a9c"/><stop offset=".66" stop-color="#ff8a5c"/><stop offset=".86" stop-color="#ffd08a"/></linearGradient>
+   <linearGradient id="cool"><stop offset="0" stop-color="#10245e" stop-opacity=".92"/><stop offset=".25" stop-color="#1f3f8f" stop-opacity=".62"/><stop offset=".42" stop-color="#1f3f8f" stop-opacity="0"/><stop offset=".58" stop-color="#1f3f8f" stop-opacity="0"/><stop offset=".75" stop-color="#1f3f8f" stop-opacity=".62"/><stop offset="1" stop-color="#10245e" stop-opacity=".92"/></linearGradient>
+   <radialGradient id="sun"><stop offset="0" stop-color="#fff6dc"/><stop offset=".22" stop-color="#ffe0a3"/><stop offset=".3" stop-color="#ffb36b" stop-opacity=".55"/><stop offset="1" stop-color="#ff8a5c" stop-opacity="0"/></radialGradient>
+   <linearGradient id="vig"><stop offset="0" stop-color="#fff" stop-opacity=".1"/><stop offset=".2" stop-color="#fff" stop-opacity="0"/><stop offset=".8" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></linearGradient>
+   <clipPath id="panel"><path d="M24 18Q440 50 856 18Q860 18 860 24V242Q860 248 854 248Q440 216 26 248Q20 248 20 242V24Q20 18 24 18Z"/></clipPath>
+   <filter id="blur" x="-30%" y="-200%" width="160%" height="500%"><feGaussianBlur stdDeviation="26"/></filter>
+  </defs>
+  <g id="glow"><ellipse cx="440" cy="256" rx="230" ry="24" fill="#ff8a5c" filter="url(#blur)" opacity=".6"/><g id="glowMac"><ellipse cx="140" cy="262" rx="130" ry="18" fill="#4b78e8" filter="url(#blur)" opacity=".6"/><ellipse cx="740" cy="262" rx="130" ry="18" fill="#4b78e8" filter="url(#blur)" opacity=".6"/></g></g>
+  <path d="M424 226h32l5 50h-42z" fill="#17171c"/><path d="M440 268L318 300q-6 3 0 4h14L440 280l108 24h14q6-1 0-4z" fill="#26262d"/>
+  <path id="frame" d="M20 11Q440 44 860 11Q868 11 868 20V247Q868 256 860 256Q440 224 20 256Q12 256 12 247V20Q12 11 20 11Z" fill="#08080b" stroke="#ffffff30"/>
+  <g clip-path="url(#panel)">
+   <rect width="880" height="260" fill="url(#sky)"/><circle cx="452" cy="128" r="125" fill="url(#sun)"/>
+   <path d="M0 176Q70 128 130 158T260 140T372 164T470 150T600 160T716 128T800 152T880 134V260H0Z" fill="#8d4c85"/>
+   <path d="M0 196Q90 160 190 186T360 178T520 190T690 170T880 186V260H0Z" fill="#4d2f6b"/>
+   <path d="M0 214Q140 186 280 208T560 204T740 200T880 212V260H0Z" fill="#231a42"/>
+   <rect id="tint" width="880" height="260" fill="url(#cool)"/>
+   <rect class="dark" id="offL" height="260"/><rect class="dark" id="offC" height="260"/><rect class="dark" id="offR" height="260"/>
+   <g id="dots"><rect x="0" width="7" height="7" rx="2" fill="#ffd08a"/><rect x="11" width="7" height="7" rx="2" fill="#7fb2ff"/><rect x="22" width="7" height="7" rx="2" fill="#fff"/><rect x="33" width="7" height="7" rx="2" fill="#ff8a5c"/><rect x="44" width="7" height="7" rx="2" fill="#b9a5ff"/></g>
+   <rect id="s1" width="4" height="260" fill="#08080b"/><rect id="s2" width="4" height="260" fill="#08080b"/>
+   <rect id="shade" width="880" height="260" fill="url(#vig)"/>
+   <rect class="hit" id="hitL" height="260"/><rect class="hit" id="hitR" height="260"/>
+  </g>
+  <text class="lab" id="tL" y="222"></text><text class="lab" id="tR" y="222"></text>
+  <g id="marks"></g>
+ </svg>

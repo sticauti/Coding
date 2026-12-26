@@ -1,0 +1,11 @@
+.DS_Store
+build/
+*.app
+*.exe
+*.dmg
+*.msi
+*.zip
+target/
+*.pem
+*.p12
+*.key

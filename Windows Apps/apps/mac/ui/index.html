@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Mac Side Screens</title>
+<style>
+/*BASE*/
+:root{--sun:#5b93ff}
+#home{padding:0 36px 24px}
+#stage{margin-bottom:6px}
+#detail{margin-bottom:18px}
+#dots,#marks{display:none}
+.deck{display:flex;align-items:center}
+.deck>button{flex:1;padding:16px 20px}
+.deck .seg{margin:0 14px 0 0}
+.seg button{width:86px!important;border:0!important;padding:7px 0!important;display:block!important}
+.seg::before{width:86px;background:var(--sun);opacity:.9}
+.seg button:hover{background:none!important;color:#fff}
+.seg.p1::before{transform:translateX(86px)}.seg.p2::before{transform:translateX(172px)}
+#more{width:100%;display:flex;align-items:center;gap:22px;margin-top:14px;padding:0 6px;color:var(--soft);font-size:13px}
+#more button{display:flex;align-items:center;gap:10px;border-radius:6px;padding:4px 0;transition:color .15s}
+#more button:hover{color:#fff}
+#more .sw{transform:scale(.8);transform-origin:right}
+#more i.gap{flex:1}
+#again{position:absolute;right:0;top:0}
+.lab{font-size:15px;font-weight:600}.lab.s{font-weight:400;font-size:13px}
+</style></head>
+<body>
+<header class="bar"><div class="drag" id="drag"><span>Mac Side Screens</span></div>
+ <button id="min" aria-label="Minimize"><svg class="i" viewBox="0 0 16 16" style="stroke-width:1.1"><path d="M3 8h10"/></svg></button>
+ <button id="close" class="x" aria-label="Close"><svg class="i" viewBox="0 0 16 16" style="stroke-width:1.1"><path d="M3.5 3.5l9 9m0-9l-9 9"/></svg></button></header>
+<main id="home" class="view">
+ <div id="stage">
+<!--SCREEN-->
+ </div>
+ <h1 id="title" aria-live="polite"></h1><p id="detail"></p>
+ <div class="deck">
+  <button role="switch" data-do="mac"><svg class="i" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="9.500" rx="1.500"/><path d="M1.500 16.500h17"/></svg><span>Show the Mac</span><div class="sw"><i></i></div></button>
+  <div class="seg" id="sides" role="radiogroup" aria-label="Which side"><button role="radio" data-side="left">Left</button><button role="radio" data-side="both">Both</button><button role="radio" data-side="right">Right</button></div>
+ </div>
+ <div id="more"><button role="switch" data-do="boot"><div class="sw"><i></i></div>Start with Windows</button><button role="switch" data-do="reverse"><div class="sw"><i></i></div>Reverse scrolling</button><i class="gap"></i><button id="room"></button><button class="btn" id="again" hidden style="position:static;padding:5px 12px">Try again</button></div>
+</main>
+<script>
+/*LIB*/
+const T=document.createElementNS('http://www.w3.org/2000/svg','text');T.setAttribute('class','lab s');T.setAttribute('x',440);T.setAttribute('y',136);T.textContent='Game';$('#tL').after(T);
+window.set=n=>{Object.assign(S,n);
+ const[a,b,l,r]=split(S.room||2560),on=S.mac=='on'&&!S.narrow,L=S.sides!='right',R=S.sides!='left';
+ $('#offC').style.opacity=.86;$('#offL').style.opacity=on&&L?0:L?.72:.9;$('#offR').style.opacity=on&&R?0:R?.72:.9;
+ $('#glow>ellipse').style.opacity=0;$('#glowMac').style.opacity=on?1:0;$('#glowMac').children[0].style.opacity=L?1:0;$('#glowMac').children[1].style.opacity=R?1:0;$('#glowMac').children[0].setAttribute('cx',(l+a)/2);$('#glowMac').children[1].setAttribute('cx',(b+r)/2);
+ const m={off:'Mac',on:'Mac',connecting:'Connecting',unreachable:'Not found',problem:"Can't open"}[S.mac];
+ for(const[t,x,w]of[['#tL',(l+a)/2,L],['#tR',(b+r)/2,R]]){$(t).setAttribute('x',x);$(t).setAttribute('y',136);$(t).textContent=w?m:'';$(t).setAttribute('class','lab '+(on&&w?'':'s'))}
+ say($('#title'),S.title||'',()=>$('#title').textContent=S.title);say($('#detail'),S.detail||'',()=>$('#detail').textContent=S.detail);
+ $$('[data-do]').forEach(e=>e.setAttribute('aria-checked',!!(S.on||{})[e.dataset.do]));
+ const i=['left','both','right'].indexOf(S.sides);$('#sides').className='seg p'+i;$$('[data-side]').forEach(e=>e.setAttribute('aria-checked',e.dataset.side==S.sides));
+ $('#room').textContent=`Room for the game: ${S.room} wide`;$('#room').title='Choose another width';$('#again').hidden=!['unreachable','problem'].includes(S.mac);
+};
+$$('[data-do]').forEach(e=>e.onclick=()=>send(e.dataset.do,e.getAttribute('aria-checked')!='true'));
+$$('[data-side]').forEach(e=>e.onclick=()=>send('sides',e.dataset.side));
+// Clicking a side of the picture adds or removes it, but never the last one.
+const flip=(me,other)=>send('sides',S.sides=='both'?other:S.sides==other?'both':S.sides);
+$('#hitL').onclick=()=>flip('left','right');$('#hitR').onclick=()=>flip('right','left');
+$('#room').onclick=()=>{const v=S.rooms||[];if(v.length)send('room',v[(v.indexOf(S.room)+1)%v.length])};$('#again').onclick=()=>send('retry');
+send('ready');
+</script></body></html>

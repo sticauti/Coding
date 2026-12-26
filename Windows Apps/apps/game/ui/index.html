@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Game Center</title>
+<style>
+/*BASE*/
+#dots{transition:transform .9s var(--ease);transform:translate(414px,221px)}
+.aside #dots{transform:translate(var(--dots,38px),234px)}
+.seg::before{transform:translateX(calc(var(--i,0)*116px))}
+body:not(.first) .only,body.first #settings .col>:not(.f),body.first #gear{display:none}
+body.first #settings .col{padding-top:34px}
+body.first #settings h1{margin-bottom:8px}
+#go{display:block;margin:28px 0 0 auto;background:var(--sun);color:#1c0f0a;font-weight:600;padding:10px 26px}#go:hover{background:#ffa27d}
+</style></head>
+<body>
+<header class="bar"><div class="drag" id="drag"><span>Game Center</span></div>
+ <button id="gear" aria-label="Settings"></button>
+ <button id="min" aria-label="Minimize"><svg class="i" viewBox="0 0 16 16" style="stroke-width:1.1"><path d="M3 8h10"/></svg></button>
+ <button id="close" class="x" aria-label="Close to the tray"><svg class="i" viewBox="0 0 16 16" style="stroke-width:1.1"><path d="M3.5 3.5l9 9m0-9l-9 9"/></svg></button></header>
+<main id="home" class="view">
+ <div id="stage">
+<!--SCREEN-->
+ <div id="tile"></div></div>
+ <h1 id="title" aria-live="polite"></h1><p id="detail"></p>
+ <div class="deck">
+  <button role="switch" data-do="center"><svg class="i" viewBox="0 0 20 20"><rect x="1.5" y="5" width="17" height="10" rx="2"/><path d="M6.5 5v10M13.5 5v10"/></svg><span>Center games</span><div class="sw"><i></i></div></button>
+  <button role="switch" data-do="mouse"><svg class="i" viewBox="0 0 20 20"><path d="M7 7l2.6 7 1.2-3.2L14 9.6zM2 6V4a2 2 0 012-2h2M14 2h2a2 2 0 012 2v2M18 14v2a2 2 0 01-2 2h-2M6 18H4a2 2 0 01-2-2v-2"/></svg><span>Hold the mouse</span><div class="sw"><i></i></div></button>
+  <button role="switch" data-do="top"><svg class="i" viewBox="0 0 20 20"><path d="M10 2.5l7.5 4-7.5 4-7.5-4zM2.5 10.500l7.500 4 7.500-4M2.500 14l7.500 4 7.500-4"/></svg><span>Keep on top</span><div class="sw"><i></i></div></button>
+ </div>
+</main>
+
+<section id="settings" class="view"><div class="col">
+ <h1 class="f" id="head">Settings</h1><p class="f only" style="color:var(--soft);font-size:15px;margin-bottom:26px">Your game sits in the middle, and the mouse stays in it until you press these keys.</p>
+ <h2 style="margin-top:0">Games</h2>
+ <div id="games"></div>
+ <div class="row" style="border-top:1px solid var(--line)"><div><b>Missing a game?</b><p>Open it, then pick it here.</p></div><button class="btn" id="add" aria-expanded="false">Add a game</button></div>
+ <div id="picker"><div><div class="in" id="apps"></div></div></div>
+ <h2>While you play</h2>
+ <div class="row f"><div><b>Game size</b><p>Used the next time a game opens.</p></div><div class="seg fix" id="seg" role="radiogroup" aria-label="Game size"></div></div>
+ <button class="row" role="switch" data-do="sweep"><div><b>Move other windows to the sides</b><p>Anything that opens under the game slides out next to it.</p></div><div class="sw"><i></i></div></button>
+ <button class="row" role="switch" data-do="taskbar"><div><b>Keep the taskbar out of the game</b><p>It stays beside the game, with its buttons on the left. It goes back to normal after.</p></div><div class="sw"><i></i></div></button>
+ <div class="row f"><div><b>Free the mouse</b><p id="keynote"></p></div><div class="keys fix" id="keys"></div><button class="btn" id="rec">Change</button></div>
+ <button class="row" role="switch" data-do="winkey"><div><b>Windows key frees the mouse too</b><p>Press it again, or click the game, to go back.</p></div><div class="sw"><i></i></div></button>
+ <h2>This PC</h2>
+ <button class="row" role="switch" data-do="boot"><div><b>Start with Windows</b><p>Opens quietly in the tray.</p></div><div class="sw"><i></i></div></button>
+ <button class="btn f only" id="go">Done</button>
+</div></section>
+<script>
+/*LIB*/
+let rec=false;
+$('#tint').remove();$('#glowMac').remove();$('#hitL').remove();$('#hitR').remove();
+const caps=(box,s)=>box.replaceChildren(...s.split(' + ').map(k=>E('kbd','',k)));
+window.set=n=>{Object.assign(S,n);
+ const[a,b,l0]=split(S.width||2560),g=!!S.game,on=S.on||{};document.body.style.setProperty("--dots",l0+18+"px");
+ $('#offL').style.opacity=$('#offR').style.opacity=.8;$('#offC').style.opacity=g||S.narrow?0:.42;$('#glow').style.opacity=g?1:.5;
+ const l=a+16,r=b-16,t=50,q=g?216:206;$('#marks').innerHTML=`<path d="M${l} ${t+20}V${t}h20M${r-20} ${t}H${r}v20M${r} ${q-20}V${q}h-20M${l+20} ${q}H${l}v-20"/>`;
+ document.body.classList.toggle('locked',!!S.locked);document.body.classList.toggle('aside',g&&on.taskbar);
+ const icon=(S.art||{}).icon||'',key=(S.game||'')+icon.length;if($('#tile').dataset.k!==key){$('#tile').dataset.k=key;$('#tile').replaceChildren(...(g?[...(icon?[pic(icon)]:[]),E('div','name',S.game)]:[]))}
+ say($('#title'),S.title||'',()=>$('#title').textContent=S.title);
+ say($('#detail'),S.held?S.shortcut:S.detail||'',()=>{if(S.held){const p=E('span');caps(p,S.shortcut);$('#detail').replaceChildren(p,'frees it')}else $('#detail').textContent=S.detail||''});
+ $$('[data-do]').forEach(e=>e.setAttribute('aria-checked',!!on[e.dataset.do]));
+ if(n.sizes)$("#seg").replaceChildren(...S.sizes.map(v=>{const e=E("button","",v.replace("x"," × "));e.setAttribute("role","radio");e.dataset.w=v;e.onclick=()=>send("size",v);return e}));
+ $("#seg").style.setProperty("--i",Math.max(0,(S.sizes||[]).indexOf(S.size)));$$("[data-w]").forEach(e=>e.setAttribute("aria-checked",e.dataset.w==S.size));
+ if(n.first){document.body.classList.add("first");$("#head").textContent="Set up Game Center";view(true)}
+ if(!rec){caps($('#keys'),S.shortcut||'');$('#keynote').textContent=S.keyok?'Click the game to hold it again.':"Another app uses this, so the mouse isn't held."}
+ if(n.games)$('#games').replaceChildren(...(S.games.length?S.games.map(g=>line(g,g.mine?'Remove':null,()=>send('remove',g.id))):[E('p','row','No installed games found yet.')]));
+};
+function line(g,act,f){const r=E('div','row'),d=E('div');d.append(E('b','',g.name));if(g.note)d.append(E('p','',g.note));r.append(g.icon?pic(g.icon):E('div','ph',(g.name||'?')[0].toUpperCase()),d);if(act){const b=E('button','btn',act);b.setAttribute('aria-label',act+' '+g.name);b.onclick=f;r.append(b)}return r}
+const pick=o=>{$('#picker').classList.toggle('on',o);$('#picker').inert=!o;$('#add').textContent=o?'Cancel':'Add a game';$('#add').setAttribute('aria-expanded',o)};
+window.apps=l=>{$('#apps').replaceChildren(...(l.length?l.map(a=>line(a,'Add',()=>{send('add',a.id);pick(false)})):[E('p','row','No other apps are open. Open the game and try again.')]));pick(true)};
+const stop=tell=>{if(!rec)return;rec=false;$('#rec').textContent='Change';$('#keys').classList.remove('wait');if(tell)send('recordstop');set({})};
+window.recorded=(ok,why)=>{if(ok)stop(false);else $('#keynote').textContent=why};
+$('#rec').onclick=()=>{if(rec)return stop(true);rec=true;send('record');$('#rec').textContent='Cancel';$('#keys').classList.add('wait');$('#keys').textContent='Press the new keys';$('#keynote').textContent='Two or more of Ctrl, Windows, Alt and Shift, plus a key.'};
+const view=s=>{document.body.classList.toggle('set',s);$('#gear').setAttribute('aria-label',s?'Back':'Settings');$('#gear').innerHTML=s?'<svg class="i" viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg>':'<svg class="i" viewBox="0 0 20 20"><path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/></svg>';$('.bar').prepend(s?$('#gear'):$('#drag'));if(!s){stop(true);pick(false)}};
+$('#gear').onclick=()=>{view(!document.body.classList.contains('set'));$('#gear').focus({focusVisible:false})};
+addEventListener('keydown',e=>{if(rec){if(e.key=='Tab'&&!e.ctrlKey&&!e.altKey)return;e.preventDefault();if(e.key=='Escape')return stop(true);if(['Control','Shift','Alt','Meta','AltGraph'].includes(e.key))return;
+ send('shortcut',[(e.altKey?1:0)|(e.ctrlKey?2:0)|(e.shiftKey?4:0)|(e.metaKey?8:0),e.keyCode])}else if(e.key=='Escape'&&document.body.classList.contains('set')&&!S.first)view(false)});
+addEventListener('blur',()=>stop(true));
+$$('[data-do]').forEach(e=>e.onclick=()=>send(e.dataset.do,e.getAttribute('aria-checked')!='true'));
+$("#go").onclick=()=>{send("ready");document.body.classList.remove("first");$("#head").textContent="Settings";view(false)};
+$('#add').onclick=()=>$('#picker').classList.contains('on')?pick(false):send('apps');
+view(false);send('ready');
+</script></body></html>

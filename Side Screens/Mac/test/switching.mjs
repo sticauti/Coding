@@ -1,0 +1,27 @@
+import {spawn} from 'node:child_process'; import crypto from 'node:crypto'; import fs from 'node:fs'; import os from 'node:os';
+setTimeout(() => { console.log('TIME LIMIT'); process.exit(1); }, 55000);
+const dir = fs.mkdtempSync(os.tmpdir() + '/sidesw-'), base = 47990, OLD = 'o'.repeat(64), wait = ms => new Promise(r => setTimeout(r, ms));
+const pc = crypto.generateKeyPairSync('ec', {namedCurve: 'P-256'}), j = pc.publicKey.export({format: 'jwk'});
+const real = os.homedir() + '/Library/Application Support/Side Screens/';
+fs.writeFileSync(dir + '/pc_key', Buffer.concat([Buffer.from(j.x, 'base64url'), Buffer.from(j.y, 'base64url')]).toString('base64')); fs.writeFileSync(dir + '/pc', '127.0.0.1'); fs.copyFileSync(real + 'pc_node', dir + '/pc_node'); fs.writeFileSync(dir + '/token', OLD);
+const kb = on => fs.writeFileSync(dir + '/keyboard', on ? '1' : '0'); kb(false);
+let log = ''; const app = spawn(process.argv[2], [], {env: {...process.env, SIDE_TEST: '9999', SIDE_BIND: '127.0.0.1', SIDE_PORT: '' + base, SIDE_FOLDER: dir, SIDE_WHOIS: fs.readFileSync(real + 'pc', 'utf8').trim()}});
+app.stdout.on('data', d => log += d); process.on('exit', () => { app.kill(); fs.rmSync(dir, {recursive: true, force: true}); });
+let bad = 0; const ok = (n, c) => { if (!c) { bad++; } console.log(c ? 'ok  ' : 'FAIL', n); };
+const last = () => log.match(/switching to (.*)/g)?.at(-1) ?? '', count = () => log.match(/switching to/g)?.length ?? 0;
+function side(s, w = 1270, h = 1360) { const x = {pics: 0, note: ''}; const ws = x.ws = new WebSocket(`ws://127.0.0.1:${base + 1}/`); ws.binaryType = 'arraybuffer';
+  ws.onopen = () => ws.send(JSON.stringify({token: OLD, side: s, w, h})); ws.onmessage = e => typeof e.data === 'string' ? x.note = e.data : x.pics++; ws.onclose = () => x.closed = true; ws.onerror = () => {}; return x; }
+const flows = async x => { const a = x.pics; await wait(700); return x.pics - a > 15; };
+await wait(1200); let R = side('right'); await wait(4000);
+ok('only the right side: screen is one side wide', /sides\(\[1\], \[1270\], 1360\)/.test(last()) && await flows(R));
+let n = count(); R.ws.close(); await wait(1500); R = side('right'); await wait(1800);
+ok('short drop: nothing is rearranged', count() === n && await flows(R));
+let L = side('left', 1264); await wait(3000); ok('both sides: two wide', /sides\(\[0, 1\], \[1264, 1270\]/.test(last()) && await flows(L) && await flows(R));
+kb(true); await wait(1500); ok('keyboard on the Mac: normal, note shown', /normal/.test(last()) && /on the Mac/.test(R.note)); const p = R.pics; await wait(500); ok('no pictures then', R.pics === p && !R.closed);
+kb(false); await wait(3000); ok('back on the PC: both sides again', /sides\(\[0, 1\]/.test(last()) && await flows(L) && await flows(R));
+n = count(); for (const k of [true, false, true, false, true]) { kb(k); await wait(250); } await wait(2500); ok(`five quick presses end on the Mac (${count() - n} switches)`, /normal/.test(last()));
+for (const k of [false, true, false]) { kb(k); await wait(1000); } await wait(3000); ok('three presses end on the PC', /sides/.test(last()) && await flows(R));
+const lines = log.split('\n').filter(l => /switching to|switched/.test(l)).map(l => /switched/.test(l)); ok('never two switches at once', lines.every((d, i) => d === (i % 2 === 1)));
+L.ws.close(); await wait(5500); ok('one side gone for good: one side wide', /sides\(\[1\]/.test(last()) && await flows(R));
+R.ws.close(); await wait(5500); ok('PC gone: normal', /normal/.test(last()));
+console.log(bad ? bad + ' FAILED\n' + log.split('\n').filter(l => !/input|pictures/.test(l)).join('\n') : 'ALL OK'); process.exit(bad);

@@ -1,0 +1,981 @@
+diff --git a/app/app.pro b/app/app.pro
+index 50cab3f..bd3a45e 100644
+--- a/app/app.pro
++++ b/app/app.pro
+@@ -161,7 +161,7 @@ macx {
+         CONFIG += discord-rpc libplacebo
+     }
+ 
+-    LIBS += -lobjc -framework VideoToolbox -framework AVFoundation -framework CoreVideo -framework CoreGraphics -framework CoreMedia -framework AppKit -framework Metal -framework QuartzCore
++    LIBS += -lobjc -framework VideoToolbox -framework AVFoundation -framework CoreVideo -framework CoreGraphics -framework CoreMedia -framework AppKit -framework Metal -framework QuartzCore -framework IOKit
+     CONFIG += ffmpeg
+ }
+ 
+@@ -414,7 +414,9 @@ macx {
+     SOURCES += \
+         streaming/video/ffmpeg-renderers/vt_base.mm \
+         streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm \
+-        streaming/video/ffmpeg-renderers/vt_metal.mm
++        streaming/video/ffmpeg-renderers/vt_metal.mm \
++        streaming/macwindow.mm \
++        streaming/input/macinput.mm
+ 
+     HEADERS += \
+         streaming/video/ffmpeg-renderers/vt.h
+diff --git a/app/main.cpp b/app/main.cpp
+index 1c02ef0..c137b8e 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -462,6 +462,40 @@ void configureSignalHandlers()
+ 
+ #endif
+ 
++#ifdef Q_OS_DARWIN
++// Opening the app without arguments goes straight into the paired gaming PC
++static QStringList getLaunchArguments(const QStringList& arguments)
++{
++    if (arguments.size() != 1) {
++        return arguments;
++    }
++
++    QString pairedHost;
++    QSettings settings;
++    int hostCount = settings.beginReadArray("hosts");
++    for (int i = 0; i < hostCount && pairedHost.isEmpty(); i++) {
++        settings.setArrayIndex(i);
++        if (!settings.value("srvcert").toByteArray().isEmpty()) {
++            pairedHost = settings.value("uuid").toString();
++        }
++    }
++    settings.endArray();
++
++    if (pairedHost.isEmpty()) {
++        return arguments;
++    }
++
++    // Twice the display's refresh rate at the same bitrate: each frame is half the size, so it
++    // arrives and decodes sooner, and the display has a new picture on almost every refresh
++    return { arguments[0], "stream", pairedHost, "Desktop",
++             "--resolution", "2560x1440", "--fps", "240", "--bitrate", "150000",
++             "--video-codec", "HEVC", "--display-mode", "windowed",
++             "--no-vsync", "--no-frame-pacing", "--game-optimization",
++             "--no-absolute-mouse", "--capture-system-keys", "always",
++             "--keep-awake", "--quit-after" };
++}
++#endif
++
+ int main(int argc, char *argv[])
+ {
+     SDL_SetMainReady();
+@@ -724,6 +758,12 @@ int main(int argc, char *argv[])
+     // The DXVA2 renderer uses Direct3D 9Ex itself directly.
+     SDL_SetHint(SDL_HINT_WINDOWS_USE_D3D9EX, "1");
+ 
++#ifdef Q_OS_DARWIN
++    // Read raw mouse counts so macOS pointer acceleration never affects aim.
++    // SDL leaves this off by default, and it must be set before SDL starts.
++    SDL_SetHint("SDL_MAC_USE_GCMOUSE", "1");
++#endif
++
+     if (SDL_InitSubSystem(SDL_INIT_TIMER) != 0) {
+         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                      "SDL_InitSubSystem(SDL_INIT_TIMER) failed: %s",
+@@ -858,8 +898,13 @@ int main(int argc, char *argv[])
+     }
+ #endif
+ 
++    QStringList launchArguments = app.arguments();
++#ifdef Q_OS_DARWIN
++    launchArguments = getLaunchArguments(launchArguments);
++#endif
++
+     GlobalCommandLineParser parser;
+-    GlobalCommandLineParser::ParseResult commandLineParserResult = parser.parse(app.arguments());
++    GlobalCommandLineParser::ParseResult commandLineParserResult = parser.parse(launchArguments);
+     switch (commandLineParserResult) {
+     case GlobalCommandLineParser::ListRequested:
+         // Don't log to the console since it will jumble the command output
+@@ -1047,7 +1092,7 @@ int main(int argc, char *argv[])
+             initialView = "qrc:/gui/CliStartStreamSegue.qml";
+             StreamingPreferences* preferences = StreamingPreferences::get();
+             StreamCommandLineParser streamParser;
+-            streamParser.parse(app.arguments(), preferences);
++            streamParser.parse(launchArguments, preferences);
+             QString host    = streamParser.getHost();
+             QString appName = streamParser.getAppName();
+             auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
+diff --git a/app/settings/streamingpreferences.cpp b/app/settings/streamingpreferences.cpp
+index 876059a..bdd45f7 100644
+--- a/app/settings/streamingpreferences.cpp
++++ b/app/settings/streamingpreferences.cpp
+@@ -160,8 +160,14 @@ void StreamingPreferences::reload()
+                                                   static_cast<int>(VideoCodecConfig::VCC_AUTO)).toInt());
+     videoDecoderSelection = static_cast<VideoDecoderSelection>(settings.value(SER_VIDEODEC,
+                                                   static_cast<int>(VideoDecoderSelection::VDS_AUTO)).toInt());
++#ifdef Q_OS_DARWIN
++    // Native Metal uses less CPU and memory per frame than Vulkan through MoltenVK
++    const RendererSelection defaultRenderer = RendererSelection::RS_METAL;
++#else
++    const RendererSelection defaultRenderer = RendererSelection::RS_AUTO;
++#endif
+     rendererSelection = static_cast<RendererSelection>(settings.value(SER_RENDERER,
+-                                                  static_cast<int>(RendererSelection::RS_AUTO)).toInt());
++                                                  static_cast<int>(defaultRenderer)).toInt());
+     windowMode = static_cast<WindowMode>(settings.value(SER_WINDOWMODE,
+                                                         // Try to load from the old preference value too
+                                                         static_cast<int>(settings.value(SER_FULLSCREEN, true).toBool() ?
+diff --git a/app/streaming/input/input.cpp b/app/streaming/input/input.cpp
+index 448801b..4fd9f94 100644
+--- a/app/streaming/input/input.cpp
++++ b/app/streaming/input/input.cpp
+@@ -5,6 +5,11 @@
+ #include "path.h"
+ #include "utils.h"
+ 
++#ifdef Q_OS_DARWIN
++#include "streaming/macwindow.h"
++#include "macinput.h"
++#endif
++
+ #include <QtGlobal>
+ 
+ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight)
+@@ -87,7 +92,12 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
+     m_SpecialKeyCombos[KeyComboUngrabInput].keyCombo = KeyComboUngrabInput;
+     m_SpecialKeyCombos[KeyComboUngrabInput].keyCode = SDLK_z;
+     m_SpecialKeyCombos[KeyComboUngrabInput].scanCode = SDL_SCANCODE_Z;
++#ifdef Q_OS_DARWIN
++    // Replaced by Control+Command+Shift+Right Arrow in handleKeyEvent()
++    m_SpecialKeyCombos[KeyComboUngrabInput].enabled = false;
++#else
+     m_SpecialKeyCombos[KeyComboUngrabInput].enabled = WMUtils::isRunningDesktopEnvironment();
++#endif
+ 
+     m_SpecialKeyCombos[KeyComboToggleFullScreen].keyCombo = KeyComboToggleFullScreen;
+     m_SpecialKeyCombos[KeyComboToggleFullScreen].keyCode = SDLK_x;
+@@ -217,6 +227,10 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
+ 
+ SdlInputHandler::~SdlInputHandler()
+ {
++#ifdef Q_OS_DARWIN
++    MacInput::stop();
++#endif
++
+     for (int i = 0; i < MAX_GAMEPADS; i++) {
+         if (m_GamepadState[i].mouseEmulationTimer != 0) {
+             Session::get()->notifyMouseEmulationMode(false);
+@@ -267,10 +281,20 @@ SdlInputHandler::~SdlInputHandler()
+ void SdlInputHandler::setWindow(SDL_Window *window)
+ {
+     m_Window = window;
++
++#ifdef Q_OS_DARWIN
++    // Being active implies keyboard focus, so only the capture setting matters here
++    MacInput::start([this](SDL_KeyboardEvent* event) { sendKey(event, m_KeyboardCaptureActive); });
++#endif
+ }
+ 
+ void SdlInputHandler::notifyFocusLost()
+ {
++#ifdef Q_OS_DARWIN
++    // Input is read directly, so make sure nothing is sent while another app is in front
++    MacInput::setActive(false, m_SwapMouseButtons);
++#endif
++
+     // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
+     // This lets user to interact with our window's title bar and with the buttons in it.
+     // Doing this while the window is full-screen breaks the transition out of FS
+@@ -286,8 +310,22 @@ void SdlInputHandler::notifyFocusLost()
+ 
+ void SdlInputHandler::notifyFocusGained()
+ {
++#ifdef Q_OS_DARWIN
++    updateMacInput();
++#endif
+ }
+ 
++#ifdef Q_OS_DARWIN
++void SdlInputHandler::updateMacInput()
++{
++    // Send input straight to the host while playing, but never while another app has
++    // keyboard focus, because we'd read what's typed there too
++    bool focused = m_Window != nullptr && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS);
++    MacInput::setActive(focused && isCaptureActive() && !m_AbsoluteMouseMode,
++                        m_SwapMouseButtons);
++}
++#endif
++
+ bool SdlInputHandler::isCaptureActive()
+ {
+     if (SDL_GetRelativeMouseMode()) {
+@@ -409,6 +447,13 @@ void SdlInputHandler::setCaptureActive(bool active)
+ 
+     // Now update the keyboard grab
+     updateKeyboardGrabState();
++
++#ifdef Q_OS_DARWIN
++    // Cover the menu bar only while playing
++    MacWindow::setCoversMenuBar(m_Window, active && !(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN));
++
++    updateMacInput();
++#endif
+ }
+ 
+ void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
+diff --git a/app/streaming/input/input.h b/app/streaming/input/input.h
+index 744cb5e..22b9d93 100644
+--- a/app/streaming/input/input.h
++++ b/app/streaming/input/input.h
+@@ -8,6 +8,9 @@
+ #include <QSet>
+ #include <QStringList>
+ 
++#include <atomic>
++#include <mutex>
++
+ struct GamepadState {
+     SDL_GameController* controller;
+     SDL_JoystickID jsId;
+@@ -166,6 +169,12 @@ public:
+     QString getUnmappedGamepads();
+ 
+ private:
++    void sendKey(SDL_KeyboardEvent* event, bool systemKeysCaptured);
++
++#ifdef Q_OS_DARWIN
++    void updateMacInput();
++#endif
++
+     enum KeyCombo {
+         KeyComboQuit,
+         KeyComboUngrabInput,
+@@ -231,8 +240,9 @@ private:
+     int m_GamepadMask;
+     GamepadState m_GamepadState[MAX_GAMEPADS];
+     QSet<uint32_t> m_KeysDown;
++    std::mutex m_KeysDownLock; // Keys can also be sent from the MacInput thread
+     bool m_FakeMouseCaptureActive;
+-    bool m_KeyboardCaptureActive;
++    std::atomic<bool> m_KeyboardCaptureActive;
+     QString m_OldIgnoreDevices;
+     QString m_OldIgnoreDevicesExcept;
+     QStringList m_IgnoreDeviceGuids;
+diff --git a/app/streaming/input/keyboard.cpp b/app/streaming/input/keyboard.cpp
+index 5174106..6974f47 100644
+--- a/app/streaming/input/keyboard.cpp
++++ b/app/streaming/input/keyboard.cpp
+@@ -3,6 +3,10 @@
+ #include <Limelight.h>
+ #include "SDL_compat.h"
+ 
++#ifdef Q_OS_DARWIN
++#include "macinput.h"
++#endif
++
+ #include <string.h>
+ #include <utility>
+ 
+@@ -191,17 +195,25 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
+ 
+ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+ {
+-    short keyCode;
+-    char modifiers;
+-    char flags;
+-    bool shouldNotConvertToScanCodeOnServer = false;
+-
+     if (event->repeat) {
+         // Ignore repeat key down events
+         SDL_assert(event->state == SDL_PRESSED);
+         return;
+     }
+ 
++#ifdef Q_OS_DARWIN
++    // Control+Command+Shift+Right Arrow releases (or re-locks) mouse and keyboard.
++    // Checked against the physical Mac keys, before the Windows layout remap below.
++    if (event->state == SDL_PRESSED &&
++            event->keysym.scancode == SDL_SCANCODE_RIGHT &&
++            (event->keysym.mod & KMOD_CTRL) &&
++            (event->keysym.mod & KMOD_GUI) &&
++            (event->keysym.mod & KMOD_SHIFT)) {
++        performSpecialKeyCombo(KeyComboUngrabInput);
++        return;
++    }
++#endif
++
+     // Check for our special key combos
+     if ((event->state == SDL_PRESSED) &&
+             (event->keysym.mod & KMOD_CTRL) &&
+@@ -233,6 +245,49 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+         }
+     }
+ 
++#ifdef Q_OS_DARWIN
++    // Once released, typing belongs to the Mac, not the PC
++    if (!isCaptureActive()) {
++        return;
++    }
++
++    if (MacInput::alreadySentKey(event->keysym.scancode, event->timestamp)) {
++        return;
++    }
++#endif
++
++    sendKey(event, isSystemKeyCaptureActive());
++}
++
++// May be called from the MacInput thread
++void SdlInputHandler::sendKey(SDL_KeyboardEvent* event, bool systemKeysCaptured)
++{
++    short keyCode;
++    char modifiers;
++    char flags;
++    bool shouldNotConvertToScanCodeOnServer = false;
++
++    std::lock_guard<std::mutex> lock(m_KeysDownLock);
++
++#ifdef Q_OS_DARWIN
++    // Windows layout by key position: Option acts as Windows, Command acts as Alt
++    SDL_KeyboardEvent remappedEvent = *event;
++    event = &remappedEvent;
++    switch (event->keysym.scancode) {
++    case SDL_SCANCODE_LALT: event->keysym.scancode = SDL_SCANCODE_LGUI; break;
++    case SDL_SCANCODE_RALT: event->keysym.scancode = SDL_SCANCODE_RGUI; break;
++    case SDL_SCANCODE_LGUI: event->keysym.scancode = SDL_SCANCODE_LALT; break;
++    case SDL_SCANCODE_RGUI: event->keysym.scancode = SDL_SCANCODE_RALT; break;
++    default: break;
++    }
++    Uint16 physicalMod = event->keysym.mod;
++    event->keysym.mod = physicalMod & ~(KMOD_ALT | KMOD_GUI);
++    if (physicalMod & KMOD_LALT) event->keysym.mod |= KMOD_LGUI;
++    if (physicalMod & KMOD_RALT) event->keysym.mod |= KMOD_RGUI;
++    if (physicalMod & KMOD_LGUI) event->keysym.mod |= KMOD_LALT;
++    if (physicalMod & KMOD_RGUI) event->keysym.mod |= KMOD_RALT;
++#endif
++
+     // Set modifier flags
+     modifiers = 0;
+     if (event->keysym.mod & KMOD_CTRL) {
+@@ -245,7 +300,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+         modifiers |= MODIFIER_SHIFT;
+     }
+     if (event->keysym.mod & KMOD_GUI) {
+-        if (isSystemKeyCaptureActive()) {
++        if (systemKeysCaptured) {
+             modifiers |= MODIFIER_META;
+         }
+     }
+@@ -408,7 +463,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+             case SDL_SCANCODE_LGUI:
+                 keyCode = 0x5B;
+                 modifiers |= MODIFIER_EXTENDED;
+-                if (!isSystemKeyCaptureActive() &&
++                if (!systemKeysCaptured &&
+                         (event->state == SDL_PRESSED ||
+                          !m_KeysDown.contains(MAKE_KEYPRESS_STATE(keyCode | 0x8000, modifiers, 0)))) {
+                     return;
+@@ -417,7 +472,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+             case SDL_SCANCODE_RGUI:
+                 keyCode = 0x5C;
+                 modifiers |= MODIFIER_EXTENDED;
+-                if (!isSystemKeyCaptureActive() &&
++                if (!systemKeysCaptured &&
+                         (event->state == SDL_PRESSED ||
+                          !m_KeysDown.contains(MAKE_KEYPRESS_STATE(keyCode | 0x8000, modifiers, 0)))) {
+                     return;
+@@ -531,6 +586,8 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+ 
+ void SdlInputHandler::raiseAllKeys()
+ {
++    std::lock_guard<std::mutex> lock(m_KeysDownLock);
++
+     if (m_KeysDown.isEmpty()) {
+         return;
+     }
+diff --git a/app/streaming/input/macinput.h b/app/streaming/input/macinput.h
+new file mode 100644
+index 0000000..95f9cb6
+--- /dev/null
++++ b/app/streaming/input/macinput.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++#include "SDL_compat.h"
++
++#include <functional>
++
++// Reads USB and Bluetooth mice and keyboards directly on a dedicated thread and
++// sends their input to the host immediately, without going through the main thread.
++// Needs macOS Input Monitoring permission. Without it, SDL's events are used as before.
++// The built-in keyboard and trackpad, and all scrolling, use SDL's events.
++namespace MacInput
++{
++    // sendKey is called on the input thread
++    void start(std::function<void(SDL_KeyboardEvent*)> sendKey);
++    void stop();
++
++    // Input is only sent while active. Going inactive releases anything held down.
++    void setActive(bool active, bool swapButtons);
++
++    // True if the SDL event repeats input that was already sent from here
++    bool alreadySentMotion(Uint32 eventTicks);
++    bool alreadySentButton(Uint8 sdlButton, Uint32 eventTicks);
++    bool alreadySentKey(SDL_Scancode scancode, Uint32 eventTicks);
++}
+diff --git a/app/streaming/input/macinput.mm b/app/streaming/input/macinput.mm
+new file mode 100644
+index 0000000..eae43a3
+--- /dev/null
++++ b/app/streaming/input/macinput.mm
+@@ -0,0 +1,399 @@
++#include "macinput.h"
++
++#include <Limelight.h>
++
++#include <IOKit/hid/IOHIDManager.h>
++#include <IOKit/hidsystem/IOHIDLib.h>
++#include <mach/mach_time.h>
++#include <pthread/qos.h>
++
++#include <algorithm>
++#include <atomic>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++
++#import <Foundation/Foundation.h>
++
++// An SDL copy of an event we've sent may be stamped slightly later than ours
++#define DUPLICATE_WINDOW_MS 100
++
++#define MAX_BUTTONS 5
++#define MAX_KEYS 0xE8
++
++static std::thread s_Thread;
++static std::mutex s_StartLock;
++static std::condition_variable s_StartCond;
++static bool s_Started;
++static CFRunLoopRef s_RunLoop;
++
++// Protects everything below that isn't atomic, and keeps sends in order with setActive()
++static std::mutex s_Lock;
++static bool s_Active;
++static bool s_SwapButtons;
++static bool s_ButtonDown[MAX_BUTTONS + 1];
++static bool s_KeyDown[MAX_KEYS];
++static Uint16 s_Modifiers;
++static std::function<void(SDL_KeyboardEvent*)> s_SendKey;
++
++static std::atomic<Uint32> s_LastMotionTicks;
++static std::atomic<Uint32> s_LastButtonTicks[MAX_BUTTONS + 1];
++static std::atomic<Uint32> s_LastKeyTicks[MAX_KEYS];
++
++// Only used on the input thread
++static int s_DeltaX, s_DeltaY;
++static uint64_t s_ReportTime;
++
++// Delay from the USB report to handing it to the network code, in 0.1 ms steps
++static uint32_t s_DelayHistogram[1000];
++static uint32_t s_Inputs;
++static double s_MaxDelayMs;
++
++static double machToMs(uint64_t time)
++{
++    static mach_timebase_info_data_t timebase = [] {
++        mach_timebase_info_data_t info;
++        mach_timebase_info(&info);
++        return info;
++    }();
++    return (double)time * timebase.numer / timebase.denom / 1000000.0;
++}
++
++static void recordDelay(uint64_t reportTime)
++{
++    double delayMs = machToMs(mach_absolute_time() - reportTime);
++    s_DelayHistogram[std::clamp((int)(delayMs * 10), 0, 999)]++;
++    s_MaxDelayMs = std::max(s_MaxDelayMs, delayMs);
++    s_Inputs++;
++}
++
++// HID button usages are left, right, middle. The rest match.
++static int toHostButton(int hidButton)
++{
++    switch (hidButton) {
++    case 1: return s_SwapButtons ? BUTTON_RIGHT : BUTTON_LEFT;
++    case 2: return s_SwapButtons ? BUTTON_LEFT : BUTTON_RIGHT;
++    case 3: return BUTTON_MIDDLE;
++    case 4: return BUTTON_X1;
++    default: return BUTTON_X2;
++    }
++}
++
++static void sendMotion()
++{
++    if (s_DeltaX == 0 && s_DeltaY == 0) {
++        return;
++    }
++
++    std::lock_guard<std::mutex> lock(s_Lock);
++    if (s_Active) {
++        // Mark it as sent first, so the main thread can't send SDL's copy too
++        s_LastMotionTicks = SDL_max(SDL_GetTicks(), 1u);
++        while (s_DeltaX != 0 || s_DeltaY != 0) {
++            int x = std::clamp(s_DeltaX, -32767, 32767);
++            int y = std::clamp(s_DeltaY, -32767, 32767);
++            LiSendMouseMoveEvent((short)x, (short)y);
++            s_DeltaX -= x;
++            s_DeltaY -= y;
++        }
++
++        recordDelay(s_ReportTime);
++    }
++    s_DeltaX = s_DeltaY = 0;
++}
++
++static void sendButton(int hidButton, bool down)
++{
++    // Keep clicks in order with the movement before them
++    sendMotion();
++
++    std::lock_guard<std::mutex> lock(s_Lock);
++    if (s_Active && s_ButtonDown[hidButton] != down) {
++        s_LastButtonTicks[hidButton] = SDL_max(SDL_GetTicks(), 1u);
++        // A release only counts if we sent the press. Otherwise SDL's copy is used.
++        s_ButtonDown[hidButton] = down;
++        LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, toHostButton(hidButton));
++    }
++}
++
++// HID keyboard usages are the same numbers as SDL scancodes. The keys left out here
++// are ones that macOS reports differently, so SDL's events are used for them.
++static bool isDirectKey(uint32_t key)
++{
++    return (key >= SDL_SCANCODE_A && key <= SDL_SCANCODE_F12 && key != SDL_SCANCODE_NONUSHASH && key != SDL_SCANCODE_CAPSLOCK) ||
++           (key >= SDL_SCANCODE_HOME && key <= SDL_SCANCODE_KP_PERIOD) ||
++           (key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI);
++}
++
++static bool isModifier(uint32_t key)
++{
++    return key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI;
++}
++
++// Must be called with s_Lock held
++static void sendKeyLocked(uint32_t key, bool down, Uint16 modifiers)
++{
++    SDL_KeyboardEvent event = {};
++    event.type = down ? SDL_KEYDOWN : SDL_KEYUP;
++    event.state = down ? SDL_PRESSED : SDL_RELEASED;
++    event.timestamp = SDL_GetTicks();
++    event.keysym.scancode = (SDL_Scancode)key;
++    event.keysym.mod = modifiers;
++
++    s_LastKeyTicks[key] = SDL_max(event.timestamp, 1u);
++    s_KeyDown[key] = down;
++    s_SendKey(&event);
++}
++
++static void sendKey(uint32_t key, bool down, uint64_t reportTime)
++{
++    // Keep keys in order with the movement before them
++    sendMotion();
++
++    std::lock_guard<std::mutex> lock(s_Lock);
++
++    // Follow the modifiers even while inactive, so they're right when we become active
++    if (isModifier(key)) {
++        static const Uint16 k_Modifiers[] = { KMOD_LCTRL, KMOD_LSHIFT, KMOD_LALT, KMOD_LGUI,
++                                              KMOD_RCTRL, KMOD_RSHIFT, KMOD_RALT, KMOD_RGUI };
++        Uint16 modifier = k_Modifiers[key - SDL_SCANCODE_LCTRL];
++        s_Modifiers = down ? (s_Modifiers | modifier) : (s_Modifiers & ~modifier);
++    }
++
++    if (!s_Active || s_KeyDown[key] == down) {
++        return;
++    }
++
++    // Leave the app's own shortcuts to the main thread. See handleKeyEvent().
++    if (down && !isModifier(key) && (s_Modifiers & KMOD_CTRL) && (s_Modifiers & KMOD_SHIFT) &&
++            ((s_Modifiers & KMOD_ALT) || ((s_Modifiers & KMOD_GUI) && key == SDL_SCANCODE_RIGHT))) {
++        return;
++    }
++
++    sendKeyLocked(key, down, s_Modifiers);
++    recordDelay(reportTime);
++}
++
++// Must be called with s_Lock held
++static void releaseKeys()
++{
++    for (uint32_t i = 0; i < MAX_KEYS; i++) {
++        if (s_KeyDown[i]) {
++            sendKeyLocked(i, false, 0);
++        }
++    }
++}
++
++// Must be called with s_Lock held
++static void releaseButtons()
++{
++    for (int i = 1; i <= MAX_BUTTONS; i++) {
++        if (s_ButtonDown[i]) {
++            s_ButtonDown[i] = false;
++            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, toHostButton(i));
++        }
++    }
++}
++
++static void onInputValue(void*, IOReturn, void*, IOHIDValueRef value)
++{
++    IOHIDElementRef element = IOHIDValueGetElement(value);
++    uint32_t usagePage = IOHIDElementGetUsagePage(element);
++    uint32_t usage = IOHIDElementGetUsage(element);
++    CFIndex amount = IOHIDValueGetIntegerValue(value);
++
++    if (usagePage == kHIDPage_KeyboardOrKeypad) {
++        if (isDirectKey(usage)) {
++            sendKey(usage, amount != 0, IOHIDValueGetTimeStamp(value));
++        }
++    }
++    else if (usagePage == kHIDPage_Button) {
++        if (usage >= 1 && usage <= MAX_BUTTONS) {
++            sendButton((int)usage, amount != 0);
++        }
++    }
++    else if (usagePage == kHIDPage_GenericDesktop && IOHIDElementIsRelative(element) && amount != 0) {
++        if (s_DeltaX == 0 && s_DeltaY == 0) {
++            s_ReportTime = IOHIDValueGetTimeStamp(value);
++        }
++
++        if (usage == kHIDUsage_GD_X) {
++            s_DeltaX += (int)amount;
++        }
++        else if (usage == kHIDUsage_GD_Y) {
++            s_DeltaY += (int)amount;
++        }
++    }
++}
++
++static void onDeviceRemoved(void*, IOReturn, void*, IOHIDDeviceRef)
++{
++    // Don't leave anything held down if the device is switched away or unplugged
++    std::lock_guard<std::mutex> lock(s_Lock);
++    s_Modifiers = 0;
++    releaseButtons();
++    releaseKeys();
++}
++
++static void inputThread()
++{
++    @autoreleasepool {
++        pthread_setname_np("MacInput");
++        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++
++        IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
++        NSMutableArray* devices = [NSMutableArray arrayWithObject:@{
++            @kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop),
++            @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Mouse),
++        }];
++        // Not the built-in keyboard, because macOS changes its F keys and Fn combinations
++        for (NSString* transport in @[@"USB", @"Bluetooth", @"Bluetooth Low Energy"]) {
++            [devices addObject:@{
++                @kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop),
++                @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Keyboard),
++                @kIOHIDTransportKey: transport,
++            }];
++        }
++        IOHIDManagerSetDeviceMatchingMultiple(manager, (__bridge CFArrayRef)devices);
++        IOHIDManagerSetInputValueMatchingMultiple(manager, (__bridge CFArrayRef)@[
++            @{@kIOHIDElementUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDElementUsageKey: @(kHIDUsage_GD_X)},
++            @{@kIOHIDElementUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDElementUsageKey: @(kHIDUsage_GD_Y)},
++            @{@kIOHIDElementUsagePageKey: @(kHIDPage_Button)},
++            @{@kIOHIDElementUsagePageKey: @(kHIDPage_KeyboardOrKeypad)},
++        ]);
++        IOHIDManagerRegisterInputValueCallback(manager, onInputValue, nullptr);
++        IOHIDManagerRegisterDeviceRemovalCallback(manager, onDeviceRemoved, nullptr);
++        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
++
++        // X and Y arrive as separate values, so send once everything waiting has been read
++        CFRunLoopObserverRef observer =
++            CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, kCFRunLoopBeforeWaiting, true, 0,
++                                               ^(CFRunLoopObserverRef, CFRunLoopActivity) { sendMotion(); });
++        CFRunLoopAddObserver(CFRunLoopGetCurrent(), observer, kCFRunLoopDefaultMode);
++
++        IOReturn err = IOHIDManagerOpen(manager, kIOHIDOptionsTypeNone);
++        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Direct input: open result 0x%x", err);
++
++        {
++            std::lock_guard<std::mutex> lock(s_StartLock);
++            s_RunLoop = CFRunLoopGetCurrent();
++            s_Started = true;
++        }
++        s_StartCond.notify_one();
++
++        CFRunLoopRun();
++
++        IOHIDManagerClose(manager, kIOHIDOptionsTypeNone);
++        CFRunLoopObserverInvalidate(observer);
++        CFRelease(observer);
++        CFRelease(manager);
++    }
++}
++
++void MacInput::start(std::function<void(SDL_KeyboardEvent*)> sendKey)
++{
++    if (s_Thread.joinable()) {
++        return;
++    }
++
++    // Shows the macOS permission prompt the first time only
++    if (!IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)) {
++        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
++                    "Direct input: no Input Monitoring permission, using SDL events");
++        return;
++    }
++
++    s_SendKey = std::move(sendKey);
++    s_Active = false;
++    s_Started = false;
++    s_LastMotionTicks = 0;
++    s_Modifiers = 0;
++    for (int i = 0; i < MAX_KEYS; i++) {
++        s_KeyDown[i] = false;
++        s_LastKeyTicks[i] = 0;
++    }
++    for (int i = 0; i <= MAX_BUTTONS; i++) {
++        s_ButtonDown[i] = false;
++        s_LastButtonTicks[i] = 0;
++    }
++    s_DeltaX = s_DeltaY = 0;
++    s_Inputs = 0;
++    s_MaxDelayMs = 0;
++    std::fill(std::begin(s_DelayHistogram), std::end(s_DelayHistogram), 0);
++
++    s_Thread = std::thread(inputThread);
++
++    std::unique_lock<std::mutex> lock(s_StartLock);
++    s_StartCond.wait(lock, [] { return s_Started; });
++}
++
++void MacInput::stop()
++{
++    if (!s_Thread.joinable()) {
++        return;
++    }
++
++    setActive(false, false);
++
++    // Queued as a block because CFRunLoopStop() does nothing if the loop isn't running yet
++    CFRunLoopPerformBlock(s_RunLoop, kCFRunLoopDefaultMode, ^{ CFRunLoopStop(CFRunLoopGetCurrent()); });
++    CFRunLoopWakeUp(s_RunLoop);
++    s_Thread.join();
++
++    if (s_Inputs > 0) {
++        uint32_t seen = 0;
++        int median = -1, p99 = -1;
++        for (int i = 0; i < 1000; i++) {
++            seen += s_DelayHistogram[i];
++            if (median < 0 && seen * 2ull >= s_Inputs) {
++                median = i;
++            }
++            if (p99 < 0 && seen * 100ull >= s_Inputs * 99ull) {
++                p99 = i;
++            }
++        }
++        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
++                    "Direct input: %u inputs, USB to network code: median < %.1f ms, 99%% < %.1f ms, max %.1f ms",
++                    s_Inputs, (median + 1) / 10.0, (p99 + 1) / 10.0, s_MaxDelayMs);
++    }
++}
++
++void MacInput::setActive(bool active, bool swapButtons)
++{
++    std::lock_guard<std::mutex> lock(s_Lock);
++    if (!active) {
++        releaseButtons();
++        releaseKeys();
++    }
++    s_Active = active;
++    s_SwapButtons = swapButtons;
++}
++
++static bool alreadySent(Uint32 sentTicks, Uint32 eventTicks)
++{
++    return sentTicks != 0 && (Sint32)(eventTicks - sentTicks) <= DUPLICATE_WINDOW_MS;
++}
++
++bool MacInput::alreadySentMotion(Uint32 eventTicks)
++{
++    return alreadySent(s_LastMotionTicks, eventTicks);
++}
++
++bool MacInput::alreadySentButton(Uint8 sdlButton, Uint32 eventTicks)
++{
++    int hidButton;
++    switch (sdlButton) {
++    case SDL_BUTTON_LEFT: hidButton = 1; break;
++    case SDL_BUTTON_RIGHT: hidButton = 2; break;
++    case SDL_BUTTON_MIDDLE: hidButton = 3; break;
++    case SDL_BUTTON_X1: hidButton = 4; break;
++    case SDL_BUTTON_X2: hidButton = 5; break;
++    default: return false;
++    }
++    return alreadySent(s_LastButtonTicks[hidButton], eventTicks);
++}
++
++bool MacInput::alreadySentKey(SDL_Scancode scancode, Uint32 eventTicks)
++{
++    return isDirectKey(scancode) && alreadySent(s_LastKeyTicks[scancode], eventTicks);
++}
+diff --git a/app/streaming/input/mouse.cpp b/app/streaming/input/mouse.cpp
+index d33dd8e..b905af6 100644
+--- a/app/streaming/input/mouse.cpp
++++ b/app/streaming/input/mouse.cpp
+@@ -4,6 +4,10 @@
+ #include "SDL_compat.h"
+ #include "streaming/streamutils.h"
+ 
++#ifdef Q_OS_DARWIN
++#include "macinput.h"
++#endif
++
+ void SdlInputHandler::notifyMouseLeave()
+ {
+     if (m_NeedsManualCaptureOnLeave) {
+@@ -62,6 +66,12 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
+         return;
+     }
+ 
++#ifdef Q_OS_DARWIN
++    if (MacInput::alreadySentButton(event->button, event->timestamp)) {
++        return;
++    }
++#endif
++
+     switch (event->button)
+     {
+         case SDL_BUTTON_LEFT:
+@@ -114,6 +124,12 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
+         return;
+     }
+ 
++#ifdef Q_OS_DARWIN
++    if (MacInput::alreadySentMotion(event->timestamp)) {
++        return;
++    }
++#endif
++
+     // Batch only consecutive mouse motion events so motion isn't reordered past clicks
+     Sint32 x = event->x, y = event->y, xrel = event->xrel, yrel = event->yrel;
+     SDL_Event nextEvent;
+@@ -122,6 +138,12 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
+         SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT);
+         event = &nextEvent.motion;
+ 
++#ifdef Q_OS_DARWIN
++        if (MacInput::alreadySentMotion(event->timestamp)) {
++            continue;
++        }
++#endif
++
+         // Ignore synthetic mouse events
+         if (event->which != SDL_TOUCH_MOUSEID) {
+             x = event->x;
+diff --git a/app/streaming/macwindow.h b/app/streaming/macwindow.h
+new file mode 100644
+index 0000000..8f8a00b
+--- /dev/null
++++ b/app/streaming/macwindow.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include "SDL_compat.h"
++
++namespace MacWindow
++{
++    // Raises the window above the menu bar and Dock and gives it keyboard focus,
++    // or returns it to the normal level
++    void setCoversMenuBar(SDL_Window* window, bool covers);
++}
+diff --git a/app/streaming/macwindow.mm b/app/streaming/macwindow.mm
+new file mode 100644
+index 0000000..8bba943
+--- /dev/null
++++ b/app/streaming/macwindow.mm
+@@ -0,0 +1,23 @@
++#include "macwindow.h"
++
++#include <SDL_syswm.h>
++
++#import <Cocoa/Cocoa.h>
++
++void MacWindow::setCoversMenuBar(SDL_Window* window, bool covers)
++{
++    SDL_SysWMinfo info;
++    SDL_VERSION(&info.version);
++    if (window == nullptr || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_COCOA) {
++        return;
++    }
++
++    NSWindow* nsWindow = info.info.cocoa.window;
++    nsWindow.level = covers ? NSMainMenuWindowLevel + 1 : NSNormalWindowLevel;
++
++    // Without keyboard focus, neither the game nor the escape combo would get any keys
++    if (covers && !nsWindow.keyWindow) {
++        [NSApp activateIgnoringOtherApps:YES];
++        [nsWindow makeKeyAndOrderFront:nil];
++    }
++}
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+index 977f4a2..f872899 100644
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -1417,6 +1417,20 @@ void Session::getWindowDimensions(int desiredWidth, int desiredHeight, bool only
+         }
+     }
+ 
++#ifdef Q_OS_DARWIN
++    // The game window is borderless, so it can use the whole display height.
++    // Show it 1:1 and exactly centered whenever the stream fits on the display.
++    SDL_Rect fullBounds;
++    if (SDL_GetDisplayBounds(displayIndex, &fullBounds) == 0 &&
++            desiredWidth <= fullBounds.w && desiredHeight <= fullBounds.h) {
++        width = desiredWidth;
++        height = desiredHeight;
++        x = fullBounds.x + (fullBounds.w - width) / 2;
++        y = fullBounds.y + (fullBounds.h - height) / 2;
++        return;
++    }
++#endif
++
+     // Get the usable display bounds
+     SDL_Rect usableBounds;
+     if (SDL_GetDisplayUsableBounds(displayIndex, &usableBounds) != 0) {
+@@ -1948,6 +1962,13 @@ void Session::exec()
+     // We always want a resizable window with High DPI enabled
+     Uint32 defaultWindowFlags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
+ 
++#ifdef Q_OS_DARWIN
++    if (!m_IsFullScreen) {
++        defaultWindowFlags &= ~SDL_WINDOW_RESIZABLE;
++        defaultWindowFlags |= SDL_WINDOW_BORDERLESS;
++    }
++#endif
++
+     // If we're starting in windowed mode and the Moonlight GUI is maximized or
+     // minimized, match that with the streaming window.
+     if (!m_IsFullScreen && m_QtWindow != nullptr) {
+@@ -2044,7 +2065,12 @@ void Session::exec()
+     // We still capture in windowed absolute mode because it doesn't
+     // constrain the motion of the cursor. This allows the user to
+     // easily reposition or resize the window.
+-    if (m_IsFullScreen || m_Preferences->absoluteMouseMode) {
++    bool captureAtStart = m_IsFullScreen || m_Preferences->absoluteMouseMode;
++#ifdef Q_OS_DARWIN
++    // The borderless game window never needs moving, so lock input right away
++    captureAtStart = true;
++#endif
++    if (captureAtStart) {
+         // HACK: For Wayland, we wait until we get the first SDL_WINDOWEVENT_ENTER
+         // event where it seems to work consistently on GNOME. For other platforms,
+         // especially where SDL may call SDL_RecreateWindow(), we must only capture
