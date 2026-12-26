@@ -1,0 +1,12 @@
+# Drives the trial copy without touching the mouse or keyboard: sends the same messages its own window sends, and takes pictures of its windows.
+param([string]$Do='',[string]$Value='null',[switch]$Installed,[string]$Shot='',[switch]$List)
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System;using System.Drawing;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
+public static class T{[StructLayout(LayoutKind.Sequential)]struct C{public IntPtr d;public int n;public IntPtr p;}delegate bool E(IntPtr h,IntPtr l);[DllImport("user32.dll")]static extern bool EnumWindows(E e,IntPtr l);[DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr h,StringBuilder b,int n);[DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder b,int n);[DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string c,string t);[DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,ref C l);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);[DllImport("user32.dll")]public static extern bool SetProcessDPIAware();[DllImport("user32.dll")]static extern bool PrintWindow(IntPtr h,IntPtr d,uint f);[DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr h,int[] r);
+public static string Tell(string c,string t){var h=FindWindow(c,null);if(h==IntPtr.Zero)return "not running";var b=Encoding.UTF8.GetBytes(t);var g=Marshal.AllocHGlobal(b.Length);Marshal.Copy(b,0,g,b.Length);var x=new C{d=(IntPtr)0x4A47,n=b.Length,p=g};var r=SendMessage(h,0x4A,IntPtr.Zero,ref x);Marshal.FreeHGlobal(g);return "sent "+r;}
+public static List<string> All(string pre,string shot){var o=new List<string>();EnumWindows((h,l)=>{var b=new StringBuilder(99);GetClassName(h,b,99);if(b.ToString().StartsWith(pre)&&IsWindowVisible(h)){var t=new StringBuilder(99);GetWindowText(h,t,99);var r=new int[4];GetWindowRect(h,r);o.Add(h+"|"+b+"|"+t+"|"+r[0]+","+r[1]+" "+(r[2]-r[0])+"x"+(r[3]-r[1]));if(shot!=""){using(var m=new Bitmap(r[2]-r[0],r[3]-r[1])){using(var g=Graphics.FromImage(m)){var d=g.GetHdc();PrintWindow(h,d,2);g.ReleaseHdc(d);}m.Save(shot+"-"+o.Count+".png");}}}return true;},IntPtr.Zero);return o;}}
+'@
+[void][T]::SetProcessDPIAware()
+if($Do){ [T]::Tell($(if($Installed){'MacSideScreensCore'}else{'MacSideTrialCore'}),"{`"do`":`"$Do`",`"v`":$Value}") }
+if($List -or $Shot){ [T]::All('MacSide',$Shot) }

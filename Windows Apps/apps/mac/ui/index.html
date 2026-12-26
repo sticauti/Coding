@@ -16,13 +16,27 @@
 .seg::before{width:86px;background:var(--sun);opacity:.9}
 .seg button:hover{background:none!important;color:#fff}
 .seg.p1::before{transform:translateX(86px)}.seg.p2::before{transform:translateX(172px)}
-#more{width:100%;display:flex;align-items:center;gap:22px;margin-top:14px;padding:0 6px;color:var(--soft);font-size:13px}
-#more button{display:flex;align-items:center;gap:10px;border-radius:6px;padding:4px 0;transition:color .15s}
+#more{width:100%;display:flex;align-items:center;gap:18px;margin-top:14px;padding:0 6px;color:var(--soft);font-size:13px}
+#more button{white-space:nowrap;display:flex;align-items:center;gap:10px;border-radius:6px;padding:4px 0;transition:color .15s}
 #more button:hover{color:#fff}
 #more .sw{transform:scale(.8);transform-origin:right}
 #more i.gap{flex:1}
 #again{position:absolute;right:0;top:0}
 .lab{font-size:15px;font-weight:600}.lab.s{font-weight:400;font-size:13px}
+body.pair #home{opacity:0;transform:scale(.97);visibility:hidden;transition-delay:0s,0s,.22s}
+body:not(.pair) #pair{opacity:0;transform:translateY(24px);visibility:hidden;transition-delay:0s,0s,.22s}
+#pair{display:flex;flex-direction:column;align-items:center;padding:34px 36px 28px}
+#pair>p{color:var(--soft);font-size:15px;margin-top:8px;text-align:center;max-width:520px}
+#body{flex:1;width:460px;display:flex;flex-direction:column;justify-content:center;min-height:0}
+#macs{overflow:auto}
+#macs button{display:flex;align-items:center;gap:14px;width:100%;padding:15px 18px;background:var(--fill);border:1px solid var(--line);border-radius:14px;margin-bottom:8px;font-weight:600;transition:background .15s}
+#macs button:hover{background:var(--fill2)}#macs span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#macs em{font-style:normal;font-weight:400;color:var(--soft)}
+#none{text-align:center;color:var(--soft)}
+#num{display:flex;justify-content:center;gap:26px;font:600 76px/1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:.04em;font-variant-numeric:tabular-nums;user-select:text}
+#said{min-height:44px;color:#ffc27a;text-align:center;font-size:14px;max-width:520px;display:grid;place-items:center}
+#type{display:flex;gap:8px;width:460px}#type input{flex:1;min-width:0;font:inherit;color:#fff;background:var(--fill);border:1px solid var(--line);border-radius:7px;padding:7px 12px;outline-offset:1px;user-select:text;cursor:text}
+#type input::placeholder{color:#ffffff8c}
+#foot{display:flex;gap:10px;margin-top:16px}.btn.go{background:var(--sun);color:#fff;font-weight:600}.btn.go:hover{background:#6f9fff}
 </style></head>
 <body>
 <header class="bar"><div class="drag" id="drag"><span>Mac Side Screens</span></div>
@@ -37,27 +51,48 @@
   <button role="switch" data-do="mac"><svg class="i" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="9.500" rx="1.500"/><path d="M1.500 16.500h17"/></svg><span>Show the Mac</span><div class="sw"><i></i></div></button>
   <div class="seg" id="sides" role="radiogroup" aria-label="Which side"><button role="radio" data-side="left">Left</button><button role="radio" data-side="both">Both</button><button role="radio" data-side="right">Right</button></div>
  </div>
- <div id="more"><button role="switch" data-do="boot"><div class="sw"><i></i></div>Start with Windows</button><button role="switch" data-do="reverse"><div class="sw"><i></i></div>Reverse scrolling</button><i class="gap"></i><button id="room"></button><button class="btn" id="again" hidden style="position:static;padding:5px 12px">Try again</button></div>
+ <div id="more"><button role="switch" data-do="boot"><div class="sw"><i></i></div>Start with Windows</button><button role="switch" data-do="reverse"><div class="sw"><i></i></div>Reverse scrolling</button><i class="gap"></i><button id="room"></button><button id="link"></button><button class="btn" id="again" hidden style="position:static;padding:5px 12px">Try again</button></div>
 </main>
+<section id="pair" class="view">
+ <h1 id="ptitle" aria-live="polite"></h1><p id="phow"></p>
+ <div id="body"><div id="macs"></div><p id="none"></p><div id="num" aria-label=""></div></div>
+ <div id="said" role="status"></div>
+ <form id="type"><input id="addr" aria-label="The Mac's address" placeholder="Or type the Mac's address, like 192.168.1.20" maxlength="21" spellcheck="false" autocomplete="off"><button class="btn">Connect</button></form>
+ <div id="foot"><button class="btn" id="stop">Cancel</button><button class="btn" id="diff">They're different</button><button class="btn go" id="same">They match</button></div>
+</section>
 <script>
 /*LIB*/
 const T=document.createElementNS('http://www.w3.org/2000/svg','text');T.setAttribute('class','lab s');T.setAttribute('x',440);T.setAttribute('y',136);T.textContent='Game';$('#tL').after(T);
+let sure=0;
+function pairing(p){document.body.classList.toggle("pair",!!p);$("#home").inert=!!p;$("#pair").inert=!p;if(!p)return;
+ const n=p.step=="number",a=p.step=="ask";
+ const t=n?"Do the numbers match?":a?"Talking to your Mac":"Pair your Mac",h=n?"Switch to your Mac. If it shows the same number, confirm there first, then come back and confirm here."+(p.chip?"":" This PC has no usable security chip, so Windows keeps its key."):a?"This takes a few seconds.":"On the Mac, open Side Screens and choose Pair. Both computers need to be on the same home network.";
+ say($("#ptitle"),t,()=>$("#ptitle").textContent=t);say($("#phow"),h,()=>$("#phow").textContent=h);
+ const k=JSON.stringify([p.step,p.macs]);if($("#macs").dataset.k!=k){$("#macs").dataset.k=k;$("#macs").replaceChildren(...(n||a?[]:p.macs.slice(0,16)).map(([id,name],i)=>{const b=E("button");b.append(E("span","",name),E("em","","Pair"));b.onclick=()=>send("pick",[i,id]);return b}))}
+ $("#none").textContent=n||a||p.macs.length?"":"Looking for your Mac";
+ $("#num").hidden=!n;if(n){$("#num").replaceChildren(E("span","",p.number.slice(0,3)),E("span","",p.number.slice(3)));$("#num").setAttribute("aria-label",[...p.number].join(" "))}
+ $("#said").textContent=p.said;$("#type").hidden=n||a;$("#same").hidden=$("#diff").hidden=!n;$("#stop").hidden=n}
 window.set=n=>{Object.assign(S,n);
  const[a,b,l,r]=split(S.room||2560),on=S.mac=='on'&&!S.narrow,L=S.sides!='right',R=S.sides!='left';
  $('#offC').style.opacity=.86;$('#offL').style.opacity=on&&L?0:L?.72:.9;$('#offR').style.opacity=on&&R?0:R?.72:.9;
  $('#glow>ellipse').style.opacity=0;$('#glowMac').style.opacity=on?1:0;$('#glowMac').children[0].style.opacity=L?1:0;$('#glowMac').children[1].style.opacity=R?1:0;$('#glowMac').children[0].setAttribute('cx',(l+a)/2);$('#glowMac').children[1].setAttribute('cx',(b+r)/2);
- const m={off:'Mac',on:'Mac',connecting:'Connecting',unreachable:'Not found',problem:"Can't open"}[S.mac];
+ const m={off:'Mac',on:'Mac',connecting:'Connecting',unreachable:'Not found',unpaired:"Not paired",problem:"Can't open"}[S.mac];
  for(const[t,x,w]of[['#tL',(l+a)/2,L],['#tR',(b+r)/2,R]]){$(t).setAttribute('x',x);$(t).setAttribute('y',136);$(t).textContent=w?m:'';$(t).setAttribute('class','lab '+(on&&w?'':'s'))}
  say($('#title'),S.title||'',()=>$('#title').textContent=S.title);say($('#detail'),S.detail||'',()=>$('#detail').textContent=S.detail);
  $$('[data-do]').forEach(e=>e.setAttribute('aria-checked',!!(S.on||{})[e.dataset.do]));
  const i=['left','both','right'].indexOf(S.sides);$('#sides').className='seg p'+i;$$('[data-side]').forEach(e=>e.setAttribute('aria-checked',e.dataset.side==S.sides));
- $('#room').textContent=`Room for the game: ${S.room} wide`;$('#room').title='Choose another width';$('#again').hidden=!['unreachable','problem'].includes(S.mac);
+ $('#room').textContent=`Game width: ${S.room}`;$('#room').title='Choose another width';$("#again").hidden=!["unreachable","problem","unpaired"].includes(S.mac);$("#again").textContent=S.mac=="unpaired"?"Pair":"Try again";$("#again").classList.toggle("go",S.mac=="unpaired");
+ $("#link").hidden=S.mac=="unpaired";if(!sure)$("#link").textContent=S.known?"Forget this Mac":"Pair again";pairing(S.pair);
 };
 $$('[data-do]').forEach(e=>e.onclick=()=>send(e.dataset.do,e.getAttribute('aria-checked')!='true'));
 $$('[data-side]').forEach(e=>e.onclick=()=>send('sides',e.dataset.side));
 // Clicking a side of the picture adds or removes it, but never the last one.
 const flip=(me,other)=>send('sides',S.sides=='both'?other:S.sides==other?'both':S.sides);
 $('#hitL').onclick=()=>flip('left','right');$('#hitR').onclick=()=>flip('right','left');
-$('#room').onclick=()=>{const v=S.rooms||[];if(v.length)send('room',v[(v.indexOf(S.room)+1)%v.length])};$('#again').onclick=()=>send('retry');
+$('#room').onclick=()=>{const v=S.rooms||[];if(v.length)send('room',v[(v.indexOf(S.room)+1)%v.length])};$("#again").onclick=()=>S.mac=="unpaired"?send("pair",true):send("retry");
+// Forgetting asks once more, on the same button.
+$("#link").onclick=()=>{if(!S.known)return send("pair",true);if(sure){clearTimeout(sure);sure=0;send("forget");return}$("#link").textContent="Forget it now?";sure=setTimeout(()=>{sure=0;$("#link").textContent=S.known?"Forget this Mac":"Pair again"},4000)};
+$("#type").onsubmit=e=>{e.preventDefault();send("address",$("#addr").value)};$("#stop").onclick=()=>send("pair",false);$("#same").onclick=()=>send("match",true);$("#diff").onclick=()=>send("match",false);
+addEventListener("keydown",e=>{if(e.key=="Escape"&&S.pair)S.pair.step=="number"?send("match",false):send("pair",false)});
 send('ready');
 </script></body></html>

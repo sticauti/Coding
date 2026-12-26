@@ -1,21 +1,12 @@
 //! A pretend Mac for tests: real H.264 video of a moving bar over known colours, and a list of everything the window sends back.
 #[path = "../src/trust.rs"]
 mod trust;
-use std::{io::{Read, Write}, mem::ManuallyDrop, net::{TcpListener, TcpStream}, time::{Duration, Instant}};
+#[path = "../src/secure.rs"]
+#[allow(dead_code)]
+mod secure;
+use std::{io::Write, mem::ManuallyDrop, net::{TcpListener}, time::{Duration, Instant}};
 use windows::{core::Interface, Win32::{Media::MediaFoundation::*, System::Com::*}};
 
-fn msg(s: &mut TcpStream, kind: u8, d: &[u8]) -> std::io::Result<()> {
-    let mut o = vec![0x80 | kind];
-    match d.len() { n @ 0..=125 => o.push(n as u8), n @ 126..=65535 => { o.push(126); o.extend((n as u16).to_be_bytes()) } n => { o.push(127); o.extend((n as u64).to_be_bytes()) } }
-    o.extend(d); s.write_all(&o)
-}
-fn read(s: &mut TcpStream) -> std::io::Result<(u8, String)> {
-    let mut h = [0; 2]; s.read_exact(&mut h)?;
-    let n = match h[1] & 127 { 126 => { let mut b = [0; 2]; s.read_exact(&mut b)?; u16::from_be_bytes(b) as usize } n => n as usize };
-    let mut k = [0; 4]; s.read_exact(&mut k)?; let mut d = vec![0; n]; s.read_exact(&mut d)?;
-    for (i, b) in d.iter_mut().enumerate() { *b ^= k[i & 3] }
-    Ok((h[0] & 15, String::from_utf8_lossy(&d).into()))
-}
 struct Enc { t: IMFTransform, w: usize, h: usize, n: u64, head: Vec<u8> }
 impl Enc {
     unsafe fn new(w: usize, h: usize) -> windows::core::Result<Self> {
@@ -47,36 +38,48 @@ impl Enc {
         Ok(Some((key, d)))
     }
 }
+
+/// The encrypted link: this PC and the pretend Mac are paired already, with a key Windows keeps, so the real window can connect.
+fn secured(secs: u64) {
+    use secure::{frame, mac_side::{meet, Met}, MOST};
+    let (me, other, name) = (trust::Me::new().unwrap(), trust::Me::new().unwrap(), "Mac Side Screens trial");
+    let pc = trust::Me::kept(name, false, true).unwrap().public_bytes().unwrap();
+    std::fs::write("mac-link.txt", format!("id=\nat=127.0.0.1:47999\nkey={}\nchip=no\n", trust::b64(&me.public_bytes().unwrap()))).unwrap();
+    let l = TcpListener::bind("127.0.0.1:47999").unwrap(); println!("READY"); l.set_nonblocking(true).unwrap();
+    let (begin, mut turn) = (Instant::now(), 0);
+    while begin.elapsed().as_secs() < secs {
+        let Ok((mut s, _)) = l.accept() else { std::thread::sleep(Duration::from_millis(20)); continue };
+        s.set_nonblocking(false).unwrap(); s.set_nodelay(true).unwrap(); turn += 1;
+        let at = move || begin.elapsed().as_secs_f32();
+        // The third connection meets a Mac with another key, to see the window refuse it.
+        let (mut from, mut to, w, h) = match meet(&mut s, if turn == 3 { &other } else { &me }, &pc, false) {
+            Ok(Met::Connected { from, to, right, w, h }) => { println!("{:.1} connection {turn} answered, right {right}, {w}x{h}", at()); (from, to, w, h) }
+            Ok(_) => continue, Err(e) => { println!("{:.1} connection {turn} ended: {e}", at()); continue }
+        };
+        let mut r = s.try_clone().unwrap();
+        std::thread::spawn(move || { while let Ok(m) = frame(&mut r, MOST).and_then(|b| from.open(&b)) { println!("{:.2} got {:x} {}", at(), m[0], String::from_utf8_lossy(&m[1..])) } println!("line {turn} closed") });
+        let (mut e, start, mut i) = (unsafe { Enc::new(w as usize, h as usize) }.unwrap(), Instant::now(), 0u32);
+        let _ = s.write_all(&to.seal(b"\x13hi").unwrap());
+        // The first line breaks after 5 seconds. The second sends one changed byte after 8. The fourth rests with only pings, then says nothing at all.
+        while start.elapsed().as_secs() < match turn { 1 => 5, 2 => 9, _ => 4 } {
+            if let Some((key, d)) = unsafe { e.next() }.unwrap() {
+                let mut m = vec![0x10, key as u8]; m.extend((start.elapsed().as_secs_f64() * 1000.0).to_le_bytes()); m.extend(d);
+                let mut f = to.seal(&m).unwrap(); if turn == 2 && start.elapsed().as_secs() >= 8 { f[40] ^= 1 }
+                if s.write_all(&f).is_err() { println!("{:.1} the window hung up on {turn}", at()); break }
+            }
+            i += 1; if let Some(t) = (Duration::from_micros(16_667) * i).checked_sub(start.elapsed()) { std::thread::sleep(t) }
+        }
+        if turn > 3 {
+            for n in 0..4 { println!("{:.2} ping {n}, no picture", at()); let _ = s.write_all(&to.seal(format!("\x13{n}").as_bytes()).unwrap()); std::thread::sleep(Duration::from_secs(2)) }
+            println!("{:.1} silent from here", at()); std::thread::sleep(Duration::from_secs(18));
+        }
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+    trust::Me::remove(name, false);
+}
 fn main() {
     let secs: u64 = std::env::args().nth(1).and_then(|v| v.parse().ok()).unwrap_or(20);
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap(); MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap(); }
-    let mode = std::env::args().nth(2).unwrap_or_default(); let pc = std::env::args().nth(3).unwrap_or_default();
-    let me = trust::Me::new(None).unwrap(); if !mode.is_empty() { std::fs::write("paired.txt", me.public().unwrap()).unwrap(); }
-    let me = if mode == "impostor" { trust::Me::new(None).unwrap() } else { me };
-    let begin = Instant::now(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(secs)); std::process::exit(0) });
-    let l = TcpListener::bind("127.0.0.1:47999").unwrap(); println!("READY");
-    for (turn, s) in l.incoming().enumerate() {
-        let mut s = s.unwrap(); s.set_nodelay(true).unwrap(); let mut b = [0; 2048]; let n = s.read(&mut b).unwrap_or(0);
-        println!("{:.1} connection {turn}, upgrade asked: {}", begin.elapsed().as_secs_f32(), String::from_utf8_lossy(&b[..n]).contains("Upgrade: websocket"));
-        if s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").is_err() { continue }
-        let Ok((_, hello)) = read(&mut s) else { continue }; println!("hello, shared key in it: {}", hello.contains("token"));
-        let v: serde_json::Value = serde_json::from_str(&hello).unwrap(); let (w, h) = (v["w"].as_u64().unwrap() as usize, v["h"].as_u64().unwrap() as usize);
-        if !mode.is_empty() {
-            let (n, m, side) = (v["nonce"].as_str().unwrap().to_string(), trust::nonce().unwrap(), v["side"].as_str().unwrap().to_string());
-            let t = |who| trust::words(who, &n, &m, &side, w as u32, h as u32);
-            let _ = msg(&mut s, 1, serde_json::json!({ "v": 2, "nonce": m, "sig": me.sign(&t("mac")).unwrap() }).to_string().as_bytes());
-            let Ok((_, a)) = read(&mut s) else { println!("the window hung up without answering"); continue };
-            let a: serde_json::Value = serde_json::from_str(&a).unwrap(); let ok = trust::signed(&pc, &t("pc"), a["sig"].as_str().unwrap_or(""));
-            println!("the PC proved itself: {ok}"); if !ok { continue }
-        }
-        let mut r = s.try_clone().unwrap(); std::thread::spawn(move || { while let Ok((k, t)) = read(&mut r) { println!("{:.2} got {k} {t}", begin.elapsed().as_secs_f32()) } println!("line closed") });
-        if mode == "resting" { let _ = msg(&mut s, 1, "Your keyboard and mouse are on the Mac\nThe picture comes back when they return to this PC.".as_bytes()); std::thread::sleep(Duration::from_secs(16)); println!("pictures start again") }
-        let mut e = unsafe { Enc::new(w, h) }.unwrap(); let _ = msg(&mut s, 9, b"hi"); let start = Instant::now(); let mut i = 0u32;
-        loop {
-            // The first connection breaks after 5 seconds, to see the window come back by itself.
-            if turn == 0 && mode != "resting" && start.elapsed().as_secs() >= 5 { let _ = s.shutdown(std::net::Shutdown::Both); break }
-            if let Some((key, d)) = unsafe { e.next() }.unwrap() { let mut m = vec![key as u8]; m.extend((start.elapsed().as_secs_f64() * 1000.0).to_le_bytes()); m.extend(d); if msg(&mut s, 2, &m).is_err() { break } }
-            i += 1; if let Some(t) = (Duration::from_micros(16_667) * i).checked_sub(start.elapsed()) { std::thread::sleep(t) }
-        }
-    }
+    std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(secs + 20)); std::process::exit(1) });
+    secured(secs)
 }

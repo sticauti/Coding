@@ -1,15 +1,15 @@
 //! The two windows that show the Mac. Each is this program again, so nothing else has to be installed.
+use crate::known::Known;
 use shared::{log, win::{self, Monitor, NONE}};
-use std::{net::{TcpStream, ToSocketAddrs}, path::{Path, PathBuf}, process::{Child, Command}, sync::mpsc::{channel, Receiver, TryRecvError}, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, process::{Child, Command}, sync::mpsc::{channel, Receiver, TryRecvError}, time::{Duration, Instant}};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
-pub const PORT: u16 = 47900;
 /// The narrowest a Mac window can usefully be.
 pub const LEAST: i32 = 500;
 const NAMES: [&str; 2] = ["Left", "Right"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum State { Off, Connecting, On, Unreachable, Problem(&'static str) }
+pub enum State { Off, Connecting, On, Unreachable, Unpaired, Locked, Problem(&'static str) }
 
 pub struct Mac {
     folder: PathBuf, pub state: State, side: [HWND; 2], started: [Option<Child>; 2],
@@ -29,11 +29,14 @@ impl Mac {
     fn close_side(&mut self, i: usize) {
             let h = if win::alive(self.side[i]) { self.side[i] } else { find(i) };
             self.side[i] = NONE;
-            if !h.is_invalid() { win::close(h) }
-            // A page that never loaded has no "Mac Left" title, so it is found by the browser we started.
+            let told = !h.is_invalid();
+            if told { win::close(h) }
+            // One that hasn't shown its window yet has to go as well.
             if let Some(mut c) = self.started[i].take() {
                 if matches!(c.try_wait(), Ok(None)) {
-                    for h in win::windows() { if win::pid(h) == c.id() && win::visible(h) && win::class(h) == crate::side::CLASS { win::close(h) } }
+                    let mut any = told;
+                    for h in win::windows() { if win::pid(h) == c.id() && win::visible(h) && win::class(h) == crate::side::class() { win::close(h); any = true } }
+                    if !any { let _ = c.kill(); }
                 }
             }
     }
@@ -65,18 +68,22 @@ impl Mac {
             return false;
         }
         if let Some(t) = self.launched {
-            if now - t > Duration::from_secs(15) { self.state = State::Unreachable }
+            if self.started.iter_mut().flatten().any(|c| matches!(c.try_wait(), Ok(Some(s)) if s.code() == Some(crate::side::NO_KEY))) { (self.launched, self.asked, self.state) = (None, false, State::Locked); return false }
+            if now - t > Duration::from_secs(20) { // it never appeared, so start over in a while
+                for i in 0..2 { if !win::alive(self.side[i]) { self.close_side(i) } }
+                (self.launched, self.asked, self.state, self.not_before) = (None, false, State::Unreachable, now + Duration::from_secs(10));
+            }
             return false;
         }
-        if matches!(self.state, State::Problem(_)) || (playing && !self.asked) { return false } // never open windows during a game unless you just asked
+        if matches!(self.state, State::Problem(_) | State::Unpaired | State::Locked) || (playing && !self.asked) { return false } // never open windows during a game unless you just asked
         // See whether the Mac answers before opening anything, so no error pages appear.
         match self.probe.as_ref().map(|p| p.try_recv()) {
             None => {
-                let Some((address, _)) = self.details() else { return false };
+                if !self.paired() { return false }
+                let known = Known::load(&self.folder);
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
-                    let ok = (address.as_str(), PORT).to_socket_addrs().ok().and_then(|mut a| a.next()).is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok());
-                    let _ = tx.send(ok);
+                    let _ = tx.send(known.is_some_and(|k| k.answers()));
                 });
                 self.probe = Some(rx);
             }
@@ -87,14 +94,14 @@ impl Mac {
         false
     }
 
-    fn details(&mut self) -> Option<(String, String)> {
-        let r = details(&self.folder);
-        if r.is_none() { self.state = State::Problem("The Mac's details are missing from this app's folder.") }
-        r
+    fn paired(&mut self) -> bool {
+        let ok = Known::load(&self.folder).is_some();
+        if !ok { self.state = State::Unpaired }
+        ok
     }
 
     fn launch(&mut self, m: &Monitor, width: i32) {
-        if self.details().is_none() { return }
+        if !self.paired() { return }
         let Ok(exe) = std::env::current_exe() else { return };
         for i in 0..2 {
             if !self.want[i] || !self.side[i].is_invalid() { continue }
@@ -102,6 +109,7 @@ impl Mac {
             let mut c = Command::new(&exe);
             c.args(["--side", &NAMES[i].to_lowercase(), "--at", &format!("{x},{},{width},{}", m.full.top, win::h(&m.work))]).arg("--folder").arg(&self.folder);
             if self.reverse { c.arg("--reverse"); }
+            if crate::trial() { c.arg("--trial"); }
             match c.spawn() {
                 Ok(c) => self.started[i] = Some(c),
                 Err(e) => { log(&format!("The Mac window didn't start, error {:?}", e.raw_os_error())); self.state = State::Problem("Its window didn't start."); return }
@@ -113,7 +121,7 @@ impl Mac {
 
 fn find(i: usize) -> HWND {
     let t = format!("Mac {}", NAMES[i]);
-    win::windows().into_iter().find(|h| win::visible(*h) && win::title(*h).starts_with(&t) && win::class(*h) == crate::side::CLASS).unwrap_or(NONE)
+    win::windows().into_iter().find(|h| win::visible(*h) && win::title(*h).starts_with(&t) && win::class(*h) == crate::side::class()).unwrap_or(NONE)
 }
 
 /// The visible edge touches the screen's edge. The invisible edge next to the game stays off the game.
@@ -126,13 +134,4 @@ fn place(hwnd: HWND, i: usize, m: &Monitor, width: i32) {
         let to = if i == 0 { f.left + width } else { f.right + (r.right - v.right) };
         let _ = SetWindowPos(hwnd, None, from, a.top - (v.top - r.top), to - from, win::h(a) + (v.top - r.top) + (r.bottom - v.bottom), SWP_NOZORDER | SWP_NOACTIVATE);
     }
-}
-
-/// The Mac's address and the key, from the file it made for this PC. Neither may be shown or logged.
-pub fn details(folder: &Path) -> Option<(String, String)> {
-    let t = std::fs::read_to_string(folder.join("mac.txt")).unwrap_or_default();
-    let mut l = t.trim_start_matches('\u{feff}').lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
-    let (address, key) = (l.next()?, l.next());
-    if key.is_none() && !folder.join("paired.txt").exists() { return None }
-    Some((address, key.unwrap_or_default()))
 }

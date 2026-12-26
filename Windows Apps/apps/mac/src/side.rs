@@ -1,16 +1,19 @@
 //! One Mac window, in a small program of its own. The video has its own thread, so input never waits for a picture.
-use crate::{link::{self, In, Out}, picture::Screen, trust, waiting::Waiting};
+use crate::{known::{self, Known}, link::{self, In, Out}, picture::Screen, secure, trust, waiting::Waiting};
 use serde_json::json;
 use shared::log;
-use std::{cell::RefCell, ffi::c_void, net::{Shutdown, TcpStream}, path::Path, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, mpsc::{channel, Sender}, Mutex}, time::{Duration, Instant}};
+use std::{cell::RefCell, ffi::c_void, net::{Shutdown, TcpStream}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, mpsc::{sync_channel, SyncSender, TrySendError}, Mutex}, time::{Duration, Instant}};
 use windows::{core::{w, BOOL, HSTRING, PCWSTR}, Win32::{Foundation::*, Graphics::{Dwm::*, Gdi::*}, System::{Com::{CoInitializeEx, COINIT_MULTITHREADED}, LibraryLoader::GetModuleHandleW}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::SetCurrentProcessExplicitAppUserModelID, WindowsAndMessaging::*}}};
 
-pub const KEY: &str = "Mac Side Screens";
-pub const CLASS: &str = "MacSide";
+/// How this program ends when the PC's key can't be opened.
+pub const NO_KEY: i32 = 3;
+const AWAY: &str = "Can't find your Mac\nIt comes back by itself once the Mac is awake and Side Screens is open.";
+/// The windows' class. A trial has its own, so neither copy takes the other's windows for its own.
+pub fn class() -> &'static str { if crate::trial() { "MacSideTrial" } else { "MacSide" } }
 const NOTE: u32 = WM_APP + 1;
 /// How long the waiting screen pulses before it stays still, so a night of waiting costs nothing.
 const PULSE: Duration = Duration::from_millis(10_800);
-static OUT: Mutex<Option<Sender<Out>>> = Mutex::new(None);
+static OUT: Mutex<Option<SyncSender<Out>>> = Mutex::new(None);
 static LINE: Mutex<Option<TcpStream>> = Mutex::new(None);
 static SAY: Mutex<String> = Mutex::new(String::new());
 static SIZE: AtomicU64 = AtomicU64::new(0);
@@ -24,7 +27,9 @@ thread_local!(static UI: RefCell<Option<Ui>> = const { RefCell::new(None) });
 fn split(v: u64) -> (u32, u32) { ((v >> 32) as u32, v as u32) }
 fn size() -> (u32, u32) { split(SIZE.load(Relaxed)) }
 fn even((w, h): (u32, u32)) -> (u32, u32) { (w & !1, h & !1) }
-fn send(m: Out) { if let Some(o) = &*OUT.lock().unwrap() { let _ = o.send(m); } }
+/// A connection too slow to take what you do is ended, rather than losing a key or remembering clicks for later.
+fn send(m: Out) { let full = OUT.lock().unwrap().as_ref().is_some_and(|o| matches!(o.try_send(m), Err(TrySendError::Full(_)))); if full { hang_up() } }
+fn hang_up() { if let Some(l) = &*LINE.lock().unwrap() { let _ = l.shutdown(Shutdown::Both); } }
 fn note(h: isize, t: &str) {
     { let mut s = SAY.lock().unwrap(); if *s == t { return } *s = t.into(); }
     unsafe { let _ = PostMessageW(Some(HWND(h as *mut _)), NOTE, WPARAM(0), LPARAM(0)); }
@@ -51,58 +56,61 @@ pub fn key(scan: u32) -> Option<&'static str> {
 }
 
 /// Talks to the Mac and shows what it sends, reconnecting for as long as the window is open.
-fn stream(main: isize, video: isize, host: String, port: u16, token: String, paired: Option<(trust::Me, String)>, right: bool) {
+fn stream(main: isize, video: isize, folder: PathBuf, me: trust::Me, mut mac: Known, right: bool) {
     unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
-    let side = if right { "right" } else { "left" };
-    let mut screen: Option<Screen> = None;
+    let (mut screen, mut told, mut settled, mut refused, mut why): (Option<Screen>, _, _, _, _) = (None, None, (0, 0), 0u32, AWAY);
+    let mut places: Vec<_> = mac.at.into_iter().collect();
     loop {
+        if Known::forgotten(&folder) { unsafe { let _ = PostMessageW(Some(HWND(main as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)); } return }
         let now = size();
         if now.0 < 480 || now.1 < 480 { std::thread::sleep(Duration::from_millis(200)); continue }
+        // A new window settles into place first, so the Mac makes its screen once, at the right size.
+        if now != settled { settled = now; std::thread::sleep(Duration::from_millis(400)); continue }
         if screen.is_none() {
             match Screen::new(HWND(video as *mut _), now) { Ok(s) => screen = Some(s), Err(e) => { log(&format!("The picture couldn't start: {e}")); note(main, "The picture can't start\nTrying the graphics card again."); std::thread::sleep(Duration::from_secs(3)); continue } }
         }
         let Some(s) = screen.as_mut() else { continue };
-        if let Ok((mut l, line)) = link::connect(&host, port) {
-            let (tx, rx) = channel();
-            let Ok(w) = line.try_clone() else { continue };
-            let writer = std::thread::spawn(move || link::write(w, rx));
-            let (w, h) = even(now);
-            ASKED.store((w as u64) << 32 | h as u64, Relaxed);
-            l.wait(Some(Duration::from_secs(5)));
-            let known = match &paired {
-                None => { let _ = tx.send(Out::Other(json!({ "token": token, "side": side, "w": w, "h": h }).to_string())); true }
-                Some((me, mac)) => prove(&mut l, &tx, me, mac, side, w, h),
-            };
-            l.wait(None);
-            if !known {
-                drop(tx); let _ = line.shutdown(Shutdown::Both); let _ = writer.join();
-                log("The Mac couldn't prove who it is, so nothing was sent to it");
-                note(main, "This may not be your Mac\nIt couldn't prove who it is, so nothing was sent to it.");
-                std::thread::sleep(Duration::from_secs(5)); continue
+        let (w, h) = even(now);
+        // Anything on the network can answer at the Mac's old address or claim its id, so every place is tried and only the key counts.
+        let Some(at) = places.pop() else {
+            note(main, why);
+            if why != AWAY { refused += 1; std::thread::sleep(Duration::from_secs(match refused { 1..=4 => 2, 5..=10 => 5, _ => 15 })) } // quick at first, then easy on the Mac
+            why = AWAY;
+            places = mac.search(mac.at);
+            if places.is_empty() { std::thread::sleep(Duration::from_millis(1500)) }
+            if let Some(a) = mac.at.filter(|a| !places.contains(a)) { places.insert(0, a) } // the last place it was stays worth a try
+            continue
+        };
+        let (mut l, line, out) = match link::secured(at.into(), &me, &mac, right, w, h) {
+            Ok(met) => met,
+            Err(e) => {
+                if told.replace(e.kind()) != Some(e.kind()) { log(&format!("The Mac wasn't reached: {e}")) } // once, not all night
+                match e.kind() {
+                    secure::STRANGER if why == AWAY => why = "This may not be your Mac\nIts key is different, so nothing was sent to it. If you reset the Mac, pair again.",
+                    secure::TURNED_AWAY => why = "Your Mac may have turned this PC away\nIf this stays, pair again on this PC.",
+                    secure::UNCONFIRMED => why = "Is this PC confirmed on your Mac?\nIf the Mac shows a number, confirm it there. If not, pair again on this PC.",
+                    _ => {}
+                }
+                continue
             }
-            (*OUT.lock().unwrap(), *LINE.lock().unwrap()) = (Some(tx), Some(line));
-            note(main, "Connecting to your Mac\nIts screen is starting.");
-            if let Err(e) = watch(main, &mut l, s) { log(&format!("Picture fault, starting it again: {e}")); screen = None }
-            LIVE.store(false, Relaxed);
-            *OUT.lock().unwrap() = None;
-            if let Some(l) = LINE.lock().unwrap().take() { let _ = l.shutdown(Shutdown::Both); }
-            let _ = writer.join();
-        }
-        note(main, "Can't find your Mac\nIt comes back by itself once the Mac is awake and Side Screens is open.");
+        };
+        mac.remember(&folder, at); // it proved its key
+        (told, refused, why, places) = (None, 0, AWAY, vec![at]);
+        let Ok(line_out) = line.try_clone() else { continue };
+        let (tx, rx) = sync_channel(link::WAITING);
+        let writer = std::thread::spawn(move || link::write(line_out, rx, out));
+        ASKED.store((w as u64) << 32 | h as u64, Relaxed);
+        (*OUT.lock().unwrap(), *LINE.lock().unwrap()) = (Some(tx), Some(line));
+        if even(size()) != (w, h) { hang_up() } // resized while connecting
+        note(main, "Connecting to your Mac\nIts screen is starting.");
+        if let Err(e) = watch(main, &mut l, s) { log(&format!("Picture fault, starting it again: {e}")); screen = None }
+        LIVE.store(false, Relaxed);
+        *OUT.lock().unwrap() = None;
+        hang_up(); LINE.lock().unwrap().take();
+        let _ = writer.join();
+        note(main, AWAY);
         std::thread::sleep(Duration::from_millis(1500));
     }
-}
-
-/// The Mac answers first, and nothing you do is sent until its answer checks out. Once paired, the old shared key is never used again.
-fn prove(l: &mut link::Link, tx: &Sender<Out>, me: &trust::Me, mac: &str, side: &str, w: u32, h: u32) -> bool {
-    let Ok(mine) = trust::nonce() else { return false };
-    let _ = tx.send(Out::Other(json!({ "v": 2, "nonce": mine, "side": side, "w": w, "h": h }).to_string()));
-    let Ok(In::Text(t)) = l.next() else { return false };
-    let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
-    let (theirs, sig) = (v["nonce"].as_str().unwrap_or(""), v["sig"].as_str().unwrap_or(""));
-    if theirs.len() != 44 || theirs == mine || !trust::signed(mac, &trust::words("mac", &mine, theirs, side, w, h), sig) { return false }
-    let Ok(s) = me.sign(&trust::words("pc", &mine, theirs, side, w, h)) else { return false };
-    tx.send(Out::Other(json!({ "sig": s }).to_string())).is_ok()
 }
 
 /// Returns when the connection ends, or with a fault when the graphics card has to start over.
@@ -112,8 +120,8 @@ fn watch(main: isize, l: &mut link::Link, s: &mut Screen) -> windows::core::Resu
     let began = Instant::now();
     loop {
         let m = match l.next() { Ok(m) => m, Err(e) => { log(&format!("The connection ended after {} s: {e}", began.elapsed().as_secs())); return Ok(()) } };
-        for p in l.pings.drain(..) { send(Out::Pong(p)) }
         match m {
+            In::Ping(p) => send(Out::Pong(p)),
             In::Text(t) if t.starts_with("{\"clip\":") => {} // the clipboard isn't shared
             In::Text(t) => { ready = false; LIVE.store(false, Relaxed); note(main, &t) }
             In::Data(d) if d.len() > 9 => {
@@ -201,7 +209,7 @@ unsafe fn handle(h: HWND, u: &mut Ui, m: u32, wp: WPARAM, lp: LPARAM) -> Option<
         WM_TIMER => {
             let _ = KillTimer(Some(h), 1);
             let (now, asked) = (even(size()), split(ASKED.load(Relaxed)));
-            if asked.0 != 0 && now != asked && now.0 >= 480 && now.1 >= 480 { if let Some(l) = &*LINE.lock().unwrap() { let _ = l.shutdown(Shutdown::Both); } }
+            if asked.0 != 0 && now != asked && now.0 >= 480 && now.1 >= 480 { hang_up() }
         }
         NOTE => {
             let live = SAY.lock().unwrap().is_empty();
@@ -230,23 +238,21 @@ unsafe fn handle(h: HWND, u: &mut Ui, m: u32, wp: WPARAM, lp: LPARAM) -> Option<
     Some(LRESULT(0))
 }
 
-/// `--side right --at x,y,w,h [--reverse]`. The key is read from the file here, so it never appears on a command line.
+/// `--side right --at x,y,w,h [--reverse]`.
 pub fn run(folder: &Path, args: &[String]) {
     let after = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
     let right = after("--side") != "left";
     let at: Vec<i32> = after("--at").split(',').filter_map(|v| v.parse().ok()).collect();
     let [x, y, w, t] = at[..] else { return };
-    let Some((host, token)) = crate::mac::details(folder) else { return };
-    let paired = match std::fs::read_to_string(folder.join("paired.txt")) {
-        Err(_) => None, // not paired yet
-        Ok(mac) => match trust::Me::new(Some(KEY)) { Ok(me) => Some((me, mac.trim().to_string())), Err(e) => { log(&format!("The security chip didn't answer: {e}")); return } },
-    };
-    let (host, port) = match host.split_once(':') { Some((h, p)) => (h.to_string(), p.parse().unwrap_or(0)), None => (host, crate::mac::PORT + 1) }; // a port only appears in tests
+    let Some(mac) = Known::load(folder) else { return };
+    // The chip can be slow just after the PC wakes.
+    let me = (0..5).find_map(|n| { if n > 0 { std::thread::sleep(Duration::from_secs(2)) } trust::Me::kept(known::key(), mac.chip, false).inspect_err(|e| if n == 4 { log(&format!("This PC's key didn't open: {}", e.code())) }).ok() });
+    let Some(me) = me else { std::process::exit(NO_KEY) };
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("MacSideScreens.App.Mac"));
         let Ok(inst) = GetModuleHandleW(None) else { return };
         let icon = LoadImageW(Some(inst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED).map(|i| HICON(i.0)).unwrap_or_default();
-        let class = HSTRING::from(CLASS);
+        let class = HSTRING::from(self::class());
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: PCWSTR(class.as_ptr()), hIcon: icon, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(video), hInstance: inst.into(), lpszClassName: w!("MacSideVideo"), ..Default::default() });
         let name = HSTRING::from(if right { "Mac Right" } else { "Mac Left" });
@@ -265,8 +271,8 @@ pub fn run(folder: &Path, args: &[String]) {
         *SAY.lock().unwrap() = "Connecting to your Mac\nThis takes a few seconds.".into();
         UI.with(|u| *u.borrow_mut() = Some(Ui { video: v, right, dir: if args.iter().any(|a| a == "--reverse") { -1.0 } else { 1.0 }, wait: None, start: Instant::now(), clicks: Default::default(), buttons: 0 }));
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE); // never takes the keyboard from a game
-        let (a, b) = (h.0 as isize, v.0 as isize);
-        std::thread::spawn(move || stream(a, b, host, port, token, paired, right));
+        let (a, b, folder) = (h.0 as isize, v.0 as isize, folder.to_path_buf());
+        std::thread::spawn(move || stream(a, b, folder, me, mac, right));
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() { let _ = TranslateMessage(&m); DispatchMessageW(&m); }
         std::thread::sleep(Duration::from_millis(60)); // lets the last "let go of everything" reach the Mac

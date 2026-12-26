@@ -1,30 +1,27 @@
-//! The connection to Side Screens on the Mac: a WebSocket, which is all the Mac speaks. Only what is needed of it.
-use std::{io::{self, BufReader, Error, Read, Write}, net::{SocketAddr, TcpStream, ToSocketAddrs}, os::windows::io::AsRawSocket, sync::mpsc::Receiver, time::Duration};
+//! The connection to the Mac, once both sides have proven who they are. The encryption itself is in secure.rs.
+use crate::{known::Known, secure::{self, Way}, trust::Me};
+use std::{io::{self, BufReader, Error, Write}, net::{Shutdown, SocketAddr, TcpStream}, os::windows::io::AsRawSocket, sync::mpsc::Receiver, time::Duration};
 use windows::Win32::Networking::WinSock::*;
 
-const MOST: u64 = 64 << 20;
-pub enum In { Text(String), Data(Vec<u8>) }
+pub enum In { Text(String), Data(Vec<u8>), Ping(Vec<u8>) }
 pub enum Out { Move(String), Other(String), Pong(Vec<u8>) }
+/// How many messages may wait to be sent. A person can't make that many in the time a healthy connection takes.
+pub const WAITING: usize = 2048;
+const LONGEST_PING: usize = 125;
+/// The Mac pings every four seconds, so this long without a word means it is gone or something is holding it back.
+const SILENCE: Duration = Duration::from_secs(15);
 
-pub struct Link { r: BufReader<TcpStream>, pub pings: Vec<Vec<u8>> }
+pub struct Link { r: BufReader<TcpStream>, way: Way }
 
-pub fn connect(host: &str, port: u16) -> io::Result<(Link, TcpStream)> {
-    let at: SocketAddr = (host, port).to_socket_addrs()?.next().ok_or_else(|| Error::other("no address"))?;
-    let s = TcpStream::connect_timeout(&at, Duration::from_secs(3))?;
+/// Nothing is returned until both sides have proven who they are.
+pub fn secured(at: SocketAddr, me: &Me, mac: &Known, right: bool, w: u32, h: u32) -> io::Result<(Link, TcpStream, Way)> {
+    let s = TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| Error::new(io::ErrorKind::NotFound, e))?;
     s.set_nodelay(true)?;
     alive(&s);
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
-    (&s).write_all(format!("GET / HTTP/1.1\r\nHost: {host}:{port}\r\nOrigin: http://{host}:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: TWFjIFNpZGUgU2NyZWVucw==\r\nSec-WebSocket-Version: 13\r\n\r\n", port - 1).as_bytes())?; // in one piece
-    let mut r = BufReader::with_capacity(256 << 10, s.try_clone()?);
-    let (mut head, mut b) = (Vec::new(), [0]);
-    while !head.ends_with(b"\r\n\r\n") {
-        if head.len() > 8192 { return Err(Error::other("answer too long")) }
-        r.read_exact(&mut b)?; head.push(b[0]);
-    }
-    if !head.starts_with(b"HTTP/1.1 101") { return Err(Error::other("refused")) }
-    r.get_ref().set_read_timeout(None)?; // a still picture sends nothing, and that is fine
-    s.set_write_timeout(Some(Duration::from_secs(5)))?;
-    Ok((Link { r, pings: vec![] }, s))
+    let (out, back) = secure::connect(&s, me, &mac.mac, right, w as u16, h as u16)?;
+    let r = s.try_clone()?;
+    r.set_read_timeout(Some(SILENCE))?;
+    Ok((Link { r: BufReader::with_capacity(256 << 10, r), way: back }, s, out))
 }
 
 /// Windows checks a silent connection itself, so a Mac that was unplugged is noticed in about ten seconds.
@@ -37,81 +34,73 @@ fn alive(s: &TcpStream) {
 }
 
 impl Link {
-    /// How long a read may take. Windows keeps this for each copy of a connection, so it has to be set on the copy that reads.
-    pub fn wait(&self, most: Option<Duration>) { let _ = self.r.get_ref().set_read_timeout(most); }
     pub fn next(&mut self) -> io::Result<In> {
-        let (mut all, mut text) = (Vec::new(), false);
         loop {
-            let mut h = [0u8; 2]; self.r.read_exact(&mut h)?;
-            let (last, kind) = (h[0] & 0x80 != 0, h[0] & 15);
-            let n = match h[1] & 127 {
-                126 => { let mut b = [0; 2]; self.r.read_exact(&mut b)?; u16::from_be_bytes(b) as u64 }
-                127 => { let mut b = [0; 8]; self.r.read_exact(&mut b)?; u64::from_be_bytes(b) }
-                n => n as u64,
-            };
-            if h[1] & 128 != 0 || n > MOST || all.len() as u64 + n > MOST { return Err(Error::other("not a valid message")) }
-            let from = all.len();
-            if kind >= 8 {
-                let mut p = vec![0; n as usize]; self.r.read_exact(&mut p)?;
-                match kind { 8 => return Err(Error::other("closed by the Mac")), 9 => { self.pings.push(p); continue } _ => continue }
+            let mut b = self.way.open(&secure::frame(&mut self.r, secure::MOST)?)?;
+            match b.first() {
+                Some(0x10) => { b.remove(0); return Ok(In::Data(b)) }
+                Some(0x11) => return Ok(In::Text(tidy(&String::from_utf8_lossy(&b[1..])))),
+                Some(0x13) if b.len() > LONGEST_PING + 1 => return Err(Error::other("a ping that long isn't one")),
+                Some(0x13) => { b.remove(0); return Ok(In::Ping(b)) }
+                _ => {} // something newer
             }
-            if kind != 0 { text = kind == 1 }
-            all.resize(from + n as usize, 0); self.r.read_exact(&mut all[from..])?;
-            if last { return Ok(if text { In::Text(String::from_utf8_lossy(&all).into_owned()) } else { In::Data(all) }) }
         }
     }
 }
 
-/// A message from this side. The rules want it masked; the mask hides nothing.
-pub fn pack(kind: u8, data: &[u8], mask: [u8; 4]) -> Vec<u8> {
-    let mut o = Vec::with_capacity(data.len() + 14);
-    o.push(0x80 | kind);
-    match data.len() { n @ 0..=125 => o.push(128 | n as u8), n @ 126..=65535 => { o.push(254); o.extend((n as u16).to_be_bytes()) } n => { o.push(255); o.extend((n as u64).to_be_bytes()) } }
-    o.extend(mask);
-    o.extend(data.iter().enumerate().map(|(i, b)| b ^ mask[i & 3]));
-    o
-}
+/// What the Mac says, short enough to show and without characters that can disguise it.
+fn tidy(t: &str) -> String { t.chars().filter(|c| *c == '\n' || !crate::find::odd(*c)).take(300).collect() }
 
 /// Sends until the connection or the window goes. Only the newest pointer position matters, so older ones are dropped.
-pub fn write(mut s: TcpStream, rx: Receiver<Out>) {
-    let mut n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos()) | 1;
-    let mut put = |kind, d: &[u8]| { n ^= n << 13; n ^= n >> 17; n ^= n << 5; s.write_all(&pack(kind, d, n.to_le_bytes())).is_ok() };
+pub fn write(mut s: TcpStream, rx: Receiver<Out>, mut way: Way) {
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut put = |kind: u8, d: &[u8]| { let mut b = Vec::with_capacity(d.len() + 1); b.push(kind); b.extend(d); way.seal(&b).and_then(|f| s.write_all(&f)).is_ok() };
     let mut held = None;
     while let Some(m) = held.take().or_else(|| rx.recv().ok()) {
         let ok = match m {
-            Out::Other(t) => put(1, t.as_bytes()),
-            Out::Pong(d) => put(10, &d),
+            Out::Other(t) => put(0x12, t.as_bytes()),
+            Out::Pong(d) => put(0x14, &d),
             Out::Move(mut t) => {
                 while let Ok(m) = rx.try_recv() { if let Out::Move(new) = m { t = new } else { held = Some(m); break } }
-                let ok = put(1, t.as_bytes());
+                let ok = put(0x12, t.as_bytes());
                 if held.is_none() { std::thread::sleep(Duration::from_millis(3)) }
                 ok
             }
         };
-        if !ok { return }
+        if !ok { break }
     }
+    let _ = s.shutdown(Shutdown::Both); // so a picture never goes on without your keyboard and mouse
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
-    #[test] fn talks_like_a_websocket() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();
-        let t = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap(); let mut b = [0; 1024]; let n = s.read(&mut b).unwrap(); assert!(b[..n].ends_with(b"\r\n\r\n"));
-            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").unwrap();
-            s.write_all(&[0x81, 2, b'h', b'i', 0x02, 1, 7, 0x89, 1, 9, 0x80, 1, 8]).unwrap(); // text, half a message, a ping, the other half
-            let mut big = vec![0x82, 126, 0x01, 0x2c]; big.extend([5; 300]); s.write_all(&big).unwrap();
-            let mut h = [0; 6]; s.read_exact(&mut h).unwrap(); let mut d = [0; 3]; s.read_exact(&mut d).unwrap();
-            assert_eq!(h[..2], [0x81, 0x83]); for i in 0..3 { d[i] ^= h[2 + i] } assert_eq!(&d, b"abc");
-        });
-        let (mut k, s) = connect("127.0.0.1", port).unwrap();
-        assert!(matches!(k.next().unwrap(), In::Text(t) if t == "hi"));
-        assert!(matches!(k.next().unwrap(), In::Data(d) if d == [7, 8]));
-        assert_eq!(k.pings, [[9]]);
-        assert!(matches!(k.next().unwrap(), In::Data(d) if d.len() == 300));
-        let (tx, rx) = std::sync::mpsc::channel(); tx.send(Out::Other("abc".into())).unwrap(); drop(tx); write(s, rx);
-        t.join().unwrap();
+    use crate::secure::{frame, mac_side::{meet, Met}, MOST};
+    use std::{net::TcpListener, sync::mpsc::sync_channel, time::Instant};
+
+    /// A pretend Mac that hands over its side of a proven connection.
+    fn both(then: impl FnOnce(TcpStream, Way, Way) + Send + 'static) -> (Link, TcpStream, Way, std::thread::JoinHandle<()>) {
+        let (me, mac) = (Me::new().unwrap(), Me::new().unwrap()); let (pc, key) = (me.public_bytes().unwrap(), mac.public_bytes().unwrap());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || { let (mut s, _) = l.accept().unwrap(); let Ok(Met::Connected { from, to, .. }) = meet(&mut s, &mac, &pc, false) else { panic!() }; then(s, from, to) });
+        let (k, s, out) = secured(at, &me, &Known { id: String::new(), at: None, mac: key, chip: false }, true, 1270, 1360).unwrap();
+        (k, s, out, t)
+    }
+    #[test] fn pings_come_at_once_and_text_is_tidied() {
+        let (mut l, _s, _out, t) = both(|mut s, _, mut to| for m in [b"\x13".to_vec(), b"\x13hi".to_vec(), b"\x99new".to_vec(), "\x11a\u{202e}b\nc\u{7}".into(), [&b"\x11"[..], &[b'x'; 9000]].concat(), b"\x10\x01picture".to_vec(), vec![0x13; 127]] { s.write_all(&to.seal(&m).unwrap()).unwrap() });
+        assert!(matches!(l.next().unwrap(), In::Ping(p) if p.is_empty())); assert!(matches!(l.next().unwrap(), In::Ping(p) if p == b"hi"));
+        assert!(matches!(l.next().unwrap(), In::Text(t) if t == "ab\nc")); assert!(matches!(l.next().unwrap(), In::Text(t) if t.len() == 300));
+        assert!(matches!(l.next().unwrap(), In::Data(d) if d == b"\x01picture")); assert!(l.next().is_err()); t.join().unwrap();
+    }
+    #[test] fn input_arrives_and_only_the_newest_position_is_kept() {
+        let (_l, s, out, t) = both(|mut s, mut from, _| { let mut all = vec![]; while let Ok(m) = frame(&mut s, MOST).and_then(|b| from.open(&b)) { all.push(String::from_utf8(m).unwrap()) } assert_eq!(all, ["\u{12}3", "\u{12}key", "\u{14}hi"]) });
+        let (tx, rx) = sync_channel(WAITING); for m in [Out::Move("1".into()), Out::Move("2".into()), Out::Move("3".into()), Out::Other("key".into()), Out::Pong(b"hi".to_vec())] { tx.send(m).unwrap() } drop(tx);
+        write(s, rx, out); t.join().unwrap();
+    }
+    #[test] fn a_mac_that_stops_reading_ends_the_connection() {
+        let (mut l, s, out, t) = both(|s, _, _| { std::thread::sleep(Duration::from_secs(9)); drop(s) });
+        let (tx, rx) = sync_channel(WAITING); let from = Instant::now(); let w = std::thread::spawn(move || write(s, rx, out));
+        for _ in 0..WAITING { if tx.send(Out::Other("x".repeat(20_000))).is_err() { break } }
+        w.join().unwrap(); assert!(from.elapsed().as_secs() < 8, "{:?}", from.elapsed()); assert!(l.next().is_err()); t.join().unwrap();
     }
 }

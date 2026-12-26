@@ -1,8 +1,10 @@
 # Share Side Screens
 
-**Please don't share it yet.** Before friends get it:
-1. The new link has to work on the owner's own Mac and PC.
-2. Someone independent should check the pairing and connection code.
-3. The Mac app has to be signed and checked by Apple.
+Send this link: https://github.com/sticauti/Coding, and point to the Side Screens folder. The downloads are in `Installer`: the `.dmg` for the Mac and the `.exe` for the PC. Your friend needs both, and `How to install.md`.
 
-The code can be read by anyone at https://github.com/sticauti/Coding in the Side Screens folder.
+Tell them honestly
+- It is an early version. It can show the Mac's screen and use its mouse and keyboard, so it matters who checked it: two AI reviews, no independent person yet.
+- It is for a home network you trust, not a café or an office.
+- The Mac app is signed and checked by Apple, and the signature shows the developer's name. The Windows app isn't signed, so Windows may warn about it.
+
+Don't send the copy from your own Applications folder.

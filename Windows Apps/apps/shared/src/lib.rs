@@ -47,7 +47,7 @@ pub fn log(text: &str) {
     if fs::metadata(f).is_ok_and(|m| m.len() > 100_000) { let _ = fs::remove_file(f); }
     if let Ok(mut o) = fs::OpenOptions::new().create(true).append(true).open(f) {
         let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        let _ = writeln!(o, "{}-{:02}-{:02} {:02}:{:02}:{:02} {text}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        let _ = o.write_all(format!("{}-{:02}-{:02} {:02}:{:02}:{:02} {text}\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond).as_bytes()); // in one piece, as two windows share the log
     }
 }
 

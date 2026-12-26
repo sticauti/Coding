@@ -27,5 +27,5 @@ cat > "$A/Info.plist" <<P
 <key>NSScreenCaptureUsageDescription</key><string>Shows your Mac windows on your PC.</string>
 </dict></plist>
 P
-codesign --force -s "${SIGN:--}" "$B/Side Screens.app"
+codesign --force --options runtime -s "${SIGN:--}" "$B/Side Screens.app"
 codesign --verify --deep --strict "$B/Side Screens.app" && echo "built: $B/Side Screens.app"

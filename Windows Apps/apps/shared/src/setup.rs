@@ -7,7 +7,9 @@ use windows::Win32::{Foundation::*, System::{Com::*, LibraryLoader::*, Registry:
 
 /// Everything the apps write beside themselves. Only these are ever deleted, so a file of yours is never lost.
 const CACHE: [&str; 1] = ["log.txt"];
-const SETTINGS: [&str; 8] = ["settings.txt", "settings.new", "scene.bin", "scene.new", "taskbar.txt", "mac.txt", "paired.txt", "pc-public-key.txt"];
+const SETTINGS: [&str; 10] = ["settings.txt", "settings.new", "scene.bin", "scene.new", "taskbar.txt", "mac.txt", "paired.txt", "pc-public-key.txt", "mac-link.txt", "mac-link.new"];
+/// For an app that keeps something elsewhere, such as a key: removes it, and says whether that worked.
+pub static CLEAN: std::sync::OnceLock<fn(&Path) -> bool> = std::sync::OnceLock::new();
 
 struct Place { dir: PathBuf, exe: PathBuf, menu: PathBuf, desktop: Option<PathBuf>, key: String, test: Option<PathBuf> }
 
@@ -86,12 +88,13 @@ fn uninstall(info: &Info, p: &Place, quiet: bool) -> std::result::Result<(), Str
     if p.exe.exists() { again(|| fs::rename(&p.exe, &old)).map_err(|e| format!("Close {} and try again. {e}", info.name))?; }
     let cache = p.dir.join("Window data");
     if cache.is_dir() { let _ = again(|| fs::remove_dir_all(&cache)); }
+    let clean = keep || CLEAN.get().is_none_or(|f| f(&p.dir));
     for f in CACHE.iter().chain(if keep { &[][..] } else { &SETTINGS[..] }) { let _ = fs::remove_file(p.dir.join(f)); }
     let _ = fs::remove_dir(&p.dir); // only if nothing is left in it
     let _ = fs::remove_file(&p.menu);
     if let Some(d) = p.desktop.as_ref().filter(|d| target(d).is_some_and(|t| t.eq_ignore_ascii_case(&p.exe.display().to_string()))) { let _ = fs::remove_file(d); }
     unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&p.key)); }
-    if !quiet { ask(info, &format!("{} is removed", info.name), if keep { "Your settings are kept for next time." } else { "Nothing of it is left on this PC." }, "OK", None); }
+    if !quiet { ask(info, &format!("{} is removed", info.name), if keep { "Your settings are kept for next time." } else if !clean { "Windows still holds its pairing key, which is no use without the app." } else { "Nothing of it is left on this PC." }, "OK", None); }
     use std::os::windows::process::CommandExt;
     let _ = Command::new("cmd").raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del \"{}\"", old.display())).creation_flags(CREATE_NO_WINDOW.0).spawn();
     Ok(())

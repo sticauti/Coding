@@ -1,6 +1,6 @@
-# Prompt for AI: work on Side Screens
+# Prompt for AI: set up or work on Side Screens
 
-You are helping with Side Screens, which shows a Mac's windows on a Windows PC over the home network. It is unfinished; don't install it for someone as if it were ready.
+You are helping with Side Screens, which shows a Mac's windows on a Windows PC over the home network. It is an early version; say so before you install it. To set it up, follow `How to install.md` with the person. They allow the permissions and compare the pairing number themselves. The rest of this page is for changing the code.
 
 1. Read `Link Design.md` and `Link Bytes.md` first. The two apps must match those bytes exactly. Never add an unencrypted mode, and never accept input or send pictures before both sides have proved themselves.
 2. Build the Mac app with `Mac/build.sh` (needs Xcode). It prints where it put the app. The PC app is in `Windows Apps`.

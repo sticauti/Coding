@@ -15,7 +15,7 @@ Goal: a Mac screen in a window on a PC, over the home network, with no other sof
 - Private keys never leave the computer. There is no shared password and no account.
 
 ## Pairing, once
-1. The person opens "Pair" on both computers. Pairing is off at all other times and closes after two minutes. Once the number shows, there are five minutes to compare it, because one monitor may show only one computer at a time.
+1. The person opens "Pair" on both computers. Pairing is off at all other times and closes after two minutes. Once the number shows, there are five minutes to compare it, because one monitor may show only one computer at a time. The PC keeps showing it for six.
 2. PC -> Mac: a commitment, SHA-256 of (PC public key, PC random 32 bytes).
 3. Mac -> PC: Mac public key, Mac random 32 bytes.
 4. PC -> Mac: the values it committed to. The Mac checks them against the commitment.
