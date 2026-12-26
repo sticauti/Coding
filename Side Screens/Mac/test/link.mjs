@@ -30,7 +30,10 @@ const P = raw(pc.publicKey), off = Buffer.alloc(64, 7), bads = {
   'proof meant for another Mac': () => connect(port, pc, raw(evil.publicKey)), 'point off the curve': () => connect(port, pc, mac, {once: off}), 'zero key': () => connect(port, pc, mac, {once: Buffer.alloc(64)}), 'bad size': () => connect(port, pc, mac, {w: 9999}), 'bad side': () => connect(port, pc, mac, {side: 2}), 'input before proof': () => connect(port, pc, mac, {early: true})};
 for (const [n, f] of Object.entries(bads)) { const r = await f(); ok('refused: ' + n, r.refused && await closed(r)); }
 for (const [n, b] of Object.entries({'huge length': len(0xffffffff), 'zero length': len(0), 'wrong first length': frame(Buffer.alloc(35)), 'web browser': Buffer.from('GET / HTTP/1.1\r\n\r\n'), 'wrong version': frame(Buffer.concat([Buffer.from([0x10, 2]), Buffer.alloc(101)]))})) { const c = new Conn(port); c.send(b); await wait(250); ok('refused: ' + n, c.closed); }
-ok('no input from any of them', !/input type/.test(log.slice(before))); ok('the good connection kept running', !good.c.closed);
+ok('no input from any of them', !/input type/.test(log.slice(before)));
+for (const j of ['{"t":"d","b":1e300}', '{"t":"d","b":-1.5}', '{"t":"m","x":1e308,"y":-1e308}', '{"t":"w","dx":1e300,"dy":-1e300}', '{"t":"d","b":0,"n":1e300}', '{"t":"s","at":1e308,"fps":1e300}', '[]', 'rubbish']) good.send(0x12, j);
+await wait(300); ok('extreme input values do no harm', app.exitCode === null && app.signalCode === null && !good.c.closed);
+const mute = await connect(port, pc, mac, {side: 0, mute: true}), muteAt = Date.now(); ok('the good connection kept running', !good.c.closed);
 const many = [1, 2, 3].map(() => new Conn(port)); await wait(400); ok('third waiting connection from one address refused', many.filter(c => c.closed).length === 1);
 const drip = many.find(c => !c.closed); const iv = setInterval(() => drip.send(Buffer.from([0])), 1500); await wait(5200); clearInterval(iv); ok(`silent and slow connections dropped (${many.map(c => c.ms).join(', ')} ms)`, many.every(c => c.closed && c.ms < 6000));
 async function live() { const r = await connect(port, pc, mac); await wait(400); return r; }
@@ -40,7 +43,8 @@ g = await live(); g.out.n++; g.send(0x13, 'x'); ok('a gap ends the connection', 
 g = await live(); f = g.out.seal(Buffer.from([0x13, 1])); f[4] ^= 1; g.c.send(f); ok('a changed byte ends the connection', await closed(g));
 g = await live(); g.c.send(len(8388609)); ok('a too-long message ends the connection', await closed(g));
 g = await live(); g.send(0x77, 'x'); ok('an unknown kind ends the connection', await closed(g));
-const L = await connect(port, pc, mac, {side: 0}), R = await connect(port, pc, mac, {side: 1}); await wait(2200); ok(`left and right together (${L.pics}, ${R.pics})`, L.pics > 10 && R.pics > 10 && !L.c.closed && !R.c.closed);
+const R = await connect(port, pc, mac, {side: 1}); await wait(2200); ok(`left and right together (${mute.pics}, ${R.pics})`, mute.pics > 10 && R.pics > 10);
+while (!mute.c.closed && Date.now() - muteAt < 22000) await wait(100); ok(`a PC that goes silent is let go (${Date.now() - muteAt} ms), one that answers stays`, mute.c.closed && !R.c.closed && R.pings > 1);
 app.kill(); await wait(600); log = ''; await start(); g = await live(); ok('same keys after a restart', g.ok);
 await type('forget'); ok('forgetting ends the connection and removes the pairing', await closed(g) && !fs.existsSync(dir + '/paired_pc')); c = new Conn(port); await wait(300); ok('and listening stops', c.closed);
 ok('no keys or addresses in the log', !log.includes(raw(pc.publicKey).toString('hex')) && !/127\.0/.test(log));

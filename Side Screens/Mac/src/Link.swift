@@ -41,7 +41,7 @@ final class Channel {
     enum Kind: UInt8 { case picture = 0x10, state = 0x11, input = 0x12, ping = 0x13, pong = 0x14 }
     private let c: NWConnection
     private var out: Wire.Box, `in`: Wire.Box
-    private var over = false
+    private var over = false, heard = Date(), timer: Timer?
     var onMessage: ((Kind, Data) -> Void)?, onEnd: (() -> Void)?
 
     fileprivate init(_ c: NWConnection, out: Wire.Box, in i: Wire.Box) { self.c = c; self.out = out; self.in = i }
@@ -49,6 +49,12 @@ final class Channel {
     func start() {
         c.stateUpdateHandler = { [weak self] st in switch st { case .failed, .cancelled: self?.end(); default: break } }
         read()
+        // Someone in the middle could hold messages back. If the PC stays silent, let go of everything.
+        let t = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if Date().timeIntervalSince(self.heard) > 15 { log("the PC went silent"); self.end() } else { self.send(.ping, Data()) }
+        }
+        timer = t; RunLoop.main.add(t, forMode: .common)
     }
     func send(_ kind: Kind, _ d: Data, done: (() -> Void)? = nil) {
         var m = Data(capacity: d.count + 1); m.append(kind.rawValue); m.append(d)
@@ -59,12 +65,13 @@ final class Channel {
         readFrame(c, allowed: { (17...8_388_608).contains($0) }) { [weak self] body in
             guard let self, !self.over else { return }
             guard let body, let m = self.in.open(body), let kind = Kind(rawValue: m[m.startIndex]) else { self.end(); return }
+            self.heard = Date()
             let rest = Data(m.dropFirst())
             if kind == .ping { self.send(.pong, rest.prefix(64)) } else { self.onMessage?(kind, rest) }
             self.read()
         }
     }
-    func end() { guard !over else { return }; over = true; c.cancel(); onEnd?(); onEnd = nil; onMessage = nil }
+    func end() { guard !over else { return }; over = true; timer?.invalidate(); c.cancel(); onEnd?(); onEnd = nil; onMessage = nil }
 }
 
 /// Finds, pairs and connects the PC on the home network. Listens only when a PC is paired or the pairing window is open.
@@ -202,7 +209,7 @@ final class Link {
     private func failed() {
         guard open else { return }
         tries += 1; offered = nil
-        if tries >= 3 { closePairing("Three tries didn't work.") } else { close(after: 120, "Two minutes have passed."); onPairing?(.waiting) }
+        if tries >= 3 { closePairing("Three tries didn't work. Another device on your network may be in the way.") } else { onPairing?(.waiting) }
     }
 
     private func pair(_ c: NWConnection, _ one: Data) {
@@ -234,6 +241,7 @@ final class Link {
         paired = pc; open = false; opened += 1; offered = nil; refresh(); log("paired with a PC"); onNewPair?(); onPairing?(.done)
     }
     func forget() {
+        try? Data().write(to: pairedFile)   // empty first, so it is useless even if it can't be removed
         try? FileManager.default.removeItem(at: pairedFile)
         paired = nil; refresh(); log(FileManager.default.fileExists(atPath: pairedFile.path) ? "the pairing file could NOT be removed" : "pairing forgotten"); onNewPair?()
     }

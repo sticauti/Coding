@@ -21,7 +21,11 @@ let logFile: FileHandle? = {
 let logQueue = DispatchQueue(label: "side.log")
 func log(_ s: String) {
     let line = "\(Date().formatted(.iso8601)) \(s)\n"
-    logQueue.async { if testing { print(line, terminator: ""); fflush(stdout) } else { try? logFile?.write(contentsOf: Data(line.utf8)) } }
+    logQueue.async {
+        if testing { print(line, terminator: ""); fflush(stdout); return }
+        if ((try? logFile?.offset()) ?? 0) > 2_000_000 { try? logFile?.truncate(atOffset: 0) }   // a noisy network can't fill the disk
+        try? logFile?.write(contentsOf: Data(line.utf8))
+    }
 }
 
 func setting(_ name: String) -> String? {
@@ -297,8 +301,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let lag = hostSeconds() * 1000 - ((m["at"] as? NSNumber)?.doubleValue ?? 0)
             let s = "\((m["fps"] as? NSNumber)?.intValue ?? 0) pictures/s, \(String(format: "%.1f", lag)) ms from capture to shown and back"
             stats[side.name] = s; log("\(side.name): \(s), \(client.rate())")
+        case "r": side.input.releaseAll()
         default: let b = desk.bounds
-            guard desk.running, b.width > 0 else { return }
+            // On the way back to the Mac everything was let go. A late press must not stay held.
+            guard case .sides = now, !desktop.here, !quitting, desk.running, b.width > 0 else { return }
             side.input.handle(m, bounds: CGRect(x: b.minX + CGFloat(side.x), y: b.minY, width: CGFloat(side.size.w), height: CGFloat(side.size.h)), all: b)
         }
     }
@@ -330,6 +336,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let w = want
         if w == now { connect(); return }
         busy = true; log("switching to \(w)")
+        if w == .normal { now = .none }
         let done = { (ok: Bool) in self.now = ok ? w : .none; self.busy = false; log("switched"); if self.quitting && w == .normal { NSApp.reply(toApplicationShouldTerminate: true) } else { self.update() } }
         if case .sides(_, let widths, let h) = w { toSides(w, widths.reduce(0, +), h, done) } else { toNormal(done) }
     }

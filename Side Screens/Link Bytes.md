@@ -37,10 +37,10 @@ The Mac first checks that PCpub is the paired key, then the signature, and only 
 Refuse anything else. Pairing: 34, 98, 161, 65. Connection steps 1 and 2: 103, 98. Steps 3 and 4 after decryption: 129, 65.
 
 ## Messages after proof (first byte, hex)
-- `10` picture, Mac -> PC: first flag (1) | time (8) | H.264
+- `10` picture, Mac -> PC: key picture flag (1) | time (8) | H.264. The time is the one exception to big-endian: a 64-bit floating point number of milliseconds, little-endian. The PC sends it back in its reports.
 - `11` state text, Mac -> PC
 - `12` input JSON, PC -> Mac
-- `13` ping, `14` pong, either way
+- `13` ping, `14` pong, either way. A pong repeats what followed the ping, up to 64 bytes, and an empty ping is answered too. The Mac pings every 4 seconds and closes after 15 seconds without any message.
 
 ## Finding the Mac
 - Bonjour `_macwindow._tcp`, text fields `v=1` and `id=` 32 hex characters, made at random once. The port is the one in the record, the same for pairing and connecting. Default 41731, also used for a typed address.

@@ -15,7 +15,8 @@ ok('only the right side: screen is one side wide', /sides\(\[1\], \[1270\], 1360
 let n = count(); R.c.end(); await wait(1500); R = await side('right'); await wait(1800);
 ok('short drop: nothing is rearranged', count() === n && await flows(R));
 let L = await side('left', 1264); await wait(3000); ok('both sides: two wide', /sides\(\[0, 1\], \[1264, 1270\]/.test(last()) && await flows(L) && await flows(R));
-kb(true); await wait(1500); ok('keyboard on the Mac: normal, note shown', /normal/.test(last()) && /on the Mac/.test(R.text)); const p = R.pics; await wait(500); ok('no pictures then', R.pics === p && !R.c.closed);
+R.send(0x12, '{"t":"k","c":"KeyC","v":true}'); await wait(150); kb(true); for (let i = 0; i < 12; i++) { await wait(50); R.send(0x12, '{"t":"k","c":"KeyC","v":true}'); R.send(0x12, '{"t":"d","x":0.5,"y":0.5,"b":0}'); } await wait(900); const held = log.split('\n').filter(l => /input type/.test(l)); ok('switching back lets go of keys and buttons', / type=10 .*key=8 /.test(held.join('\n')) && /type=11 .*key=8 /.test(held.filter(l => /key=8 /.test(l)).at(-1)) && !/type=1 /.test(held.filter(l => /type=[12] /.test(l)).at(-1) ?? ''));
+ok('keyboard on the Mac: normal, note shown', /normal/.test(last()) && /on the Mac/.test(R.text)); const p = R.pics; await wait(500); ok('no pictures then', R.pics === p && !R.c.closed);
 kb(false); await wait(3000); ok('back on the PC: both sides again', /sides\(\[0, 1\]/.test(last()) && await flows(L) && await flows(R));
 n = count(); for (const k of [true, false, true, false, true]) { kb(k); await wait(250); } await wait(2500); ok(`five quick presses end on the Mac (${count() - n} switches)`, /normal/.test(last()));
 for (const k of [false, true, false]) { kb(k); await wait(1000); } await wait(3000); ok('three presses end on the PC', /sides/.test(last()) && await flows(R));

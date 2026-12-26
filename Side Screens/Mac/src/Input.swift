@@ -21,8 +21,8 @@ final class Input {
             let held = buttons.min()
             mouse(held == 0 ? .leftMouseDragged : held == 2 ? .rightMouseDragged : held != nil ? .otherMouseDragged : .mouseMoved, held ?? 0, 0)
         case "d", "u":
-            let b = Int(num("b")), down = m["t"] as? String == "d"
-            guard (0...4).contains(b), down != buttons.contains(b) else { return }
+            let down = m["t"] as? String == "d"
+            guard let b = Int(exactly: num("b")), (0...4).contains(b), down != buttons.contains(b) else { return }
             move()
             if down { buttons.insert(b) } else { buttons.remove(b) }
             button(b, down, Int64(min(max(num("n"), 1), 3)))
