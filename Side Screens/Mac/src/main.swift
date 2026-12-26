@@ -257,7 +257,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desk.onEnd = { [weak self] in self?.now = .none; self?.desk.stop(); self?.sides.forEach { $0.client?.link.end() } }
         link.onViewer = { [weak self] in self?.accept($0, $1) }
         link.onNewPair = { [weak self] in self?.sides.forEach { $0.client?.link.end() } }
-        if testing { testPairing() }
+        if testing { testPairing() } else if !link.isPaired { openPairing() }
     }
 
     // MARK: connections
@@ -268,6 +268,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.global().async { while let l = readLine() { DispatchQueue.main.async { switch l { case "pair": self.link.openPairing(); case "yes": self.link.answer(true); case "no": self.link.answer(false); case "forget": self.forget(); default: break } } } }
     }
     @objc func openPairing() { pairing.open() }
+    /// Opening the app again shows pairing until a PC is paired.
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { if !link.isPaired { openPairing() }; return false }
     @objc func forget() { link.forget() }
 
     func json(_ d: Data?) -> [String: Any]? { d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }

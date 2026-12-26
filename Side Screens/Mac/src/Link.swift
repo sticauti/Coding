@@ -187,10 +187,13 @@ final class Link {
             me = Identity(file: keyFile, create: true)
         }
         guard me != nil else { onPairing?(.closed("This Mac couldn't make its key.")); return }
-        opened += 1; tries = 0; open = true; busy = nil; offered = nil; refresh()
+        tries = 0; open = true; busy = nil; offered = nil; refresh()
         onPairing?(.waiting)
-        let n = opened
-        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in if self?.opened == n { self?.closePairing("Two minutes have passed.") } }
+        close(after: 120, "Two minutes have passed.")
+    }
+    private func close(after s: Double, _ why: String) {
+        opened += 1; let n = opened
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in if self?.opened == n { log("pairing closed: time is up"); self?.closePairing(why) } }
     }
     func closePairing(_ why: String) {
         guard open else { return }
@@ -199,7 +202,7 @@ final class Link {
     private func failed() {
         guard open else { return }
         tries += 1; offered = nil
-        if tries >= 3 { closePairing("Three tries didn't work.") } else { onPairing?(.waiting) }
+        if tries >= 3 { closePairing("Three tries didn't work.") } else { close(after: 120, "Two minutes have passed."); onPairing?(.waiting) }
     }
 
     private func pair(_ c: NWConnection, _ one: Data) {
@@ -218,7 +221,9 @@ final class Link {
             c.stateUpdateHandler = nil
             c.send(content: Wire.length(65) + Data([0x23]) + sig, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { c.cancel() }
-            self.onPairing?(.number(Wire.number(p)))
+            // One monitor may show only one computer at a time, so leave time to switch over and compare.
+            self.close(after: 300, "Five minutes have passed.")
+            log("pairing: waiting for the person to compare the number"); self.onPairing?(.number(Wire.number(p)))
         }
     }
     /// The person compared the number on both screens.
