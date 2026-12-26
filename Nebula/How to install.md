@@ -15,7 +15,7 @@ You need a Mac with Apple silicon (M1 or newer) and macOS 14 or newer.
 1. Open `Installer/Nebula-1.0.dmg`.
 2. Drag **Nebula** onto **Applications**.
 3. Open Nebula from Applications.
-4. If macOS says it can't check the app, close that message. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
+4. If macOS asks whether to open an app downloaded from the internet, click **Open**. Apple has checked it for malware.
 5. The settings window opens the first time. Tick **Open at login** if you want it to start with your Mac.
 
 Afterwards, find Nebula under the sparkles icon in the menu bar. That is where Settings and Quit are.
