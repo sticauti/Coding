@@ -1,5 +1,7 @@
 # Mac and PC link: design
 
+Exact bytes: `Link Bytes.md`.
+
 Goal: a Mac screen in a window on a PC, over the home network, with no other software. The Mac app sends the picture, the PC app shows it and sends input back. Works without AgentBar and gets on well with it.
 
 ## Finding each other
