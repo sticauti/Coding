@@ -1,5 +1,5 @@
 diff --git a/app/app.pro b/app/app.pro
-index 50cab3f..bd3a45e 100644
+index 50cab3fc..bd3a45e4 100644
 --- a/app/app.pro
 +++ b/app/app.pro
 @@ -161,7 +161,7 @@ macx {
@@ -23,7 +23,7 @@ index 50cab3f..bd3a45e 100644
      HEADERS += \
          streaming/video/ffmpeg-renderers/vt.h
 diff --git a/app/main.cpp b/app/main.cpp
-index 1c02ef0..c137b8e 100644
+index 1c02ef02..c137b8e3 100644
 --- a/app/main.cpp
 +++ b/app/main.cpp
 @@ -462,6 +462,40 @@ void configureSignalHandlers()
@@ -105,7 +105,7 @@ index 1c02ef0..c137b8e 100644
              QString appName = streamParser.getAppName();
              auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
 diff --git a/app/settings/streamingpreferences.cpp b/app/settings/streamingpreferences.cpp
-index 876059a..bdd45f7 100644
+index 876059a1..bdd45f7f 100644
 --- a/app/settings/streamingpreferences.cpp
 +++ b/app/settings/streamingpreferences.cpp
 @@ -160,8 +160,14 @@ void StreamingPreferences::reload()
@@ -125,7 +125,7 @@ index 876059a..bdd45f7 100644
                                                          // Try to load from the old preference value too
                                                          static_cast<int>(settings.value(SER_FULLSCREEN, true).toBool() ?
 diff --git a/app/streaming/input/input.cpp b/app/streaming/input/input.cpp
-index 448801b..4fd9f94 100644
+index 448801bd..4fd9f940 100644
 --- a/app/streaming/input/input.cpp
 +++ b/app/streaming/input/input.cpp
 @@ -5,6 +5,11 @@
@@ -223,7 +223,7 @@ index 448801b..4fd9f94 100644
  
  void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
 diff --git a/app/streaming/input/input.h b/app/streaming/input/input.h
-index 744cb5e..22b9d93 100644
+index 744cb5e3..22b9d93f 100644
 --- a/app/streaming/input/input.h
 +++ b/app/streaming/input/input.h
 @@ -8,6 +8,9 @@
@@ -261,7 +261,7 @@ index 744cb5e..22b9d93 100644
      QString m_OldIgnoreDevicesExcept;
      QStringList m_IgnoreDeviceGuids;
 diff --git a/app/streaming/input/keyboard.cpp b/app/streaming/input/keyboard.cpp
-index 5174106..6974f47 100644
+index 51741066..55c32f30 100644
 --- a/app/streaming/input/keyboard.cpp
 +++ b/app/streaming/input/keyboard.cpp
 @@ -3,6 +3,10 @@
@@ -275,7 +275,7 @@ index 5174106..6974f47 100644
  #include <string.h>
  #include <utility>
  
-@@ -191,17 +195,25 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
+@@ -191,17 +195,27 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
  
  void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
  {
@@ -291,6 +291,8 @@ index 5174106..6974f47 100644
      }
  
 +#ifdef Q_OS_DARWIN
++    MacInput::followModifiers(event->keysym.mod);
++
 +    // Control+Command+Shift+Right Arrow releases (or re-locks) mouse and keyboard.
 +    // Checked against the physical Mac keys, before the Windows layout remap below.
 +    if (event->state == SDL_PRESSED &&
@@ -306,7 +308,7 @@ index 5174106..6974f47 100644
      // Check for our special key combos
      if ((event->state == SDL_PRESSED) &&
              (event->keysym.mod & KMOD_CTRL) &&
-@@ -233,6 +245,49 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+@@ -233,6 +247,49 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
          }
      }
  
@@ -356,7 +358,7 @@ index 5174106..6974f47 100644
      // Set modifier flags
      modifiers = 0;
      if (event->keysym.mod & KMOD_CTRL) {
-@@ -245,7 +300,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+@@ -245,7 +302,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
          modifiers |= MODIFIER_SHIFT;
      }
      if (event->keysym.mod & KMOD_GUI) {
@@ -365,7 +367,7 @@ index 5174106..6974f47 100644
              modifiers |= MODIFIER_META;
          }
      }
-@@ -408,7 +463,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+@@ -408,7 +465,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
              case SDL_SCANCODE_LGUI:
                  keyCode = 0x5B;
                  modifiers |= MODIFIER_EXTENDED;
@@ -374,7 +376,7 @@ index 5174106..6974f47 100644
                          (event->state == SDL_PRESSED ||
                           !m_KeysDown.contains(MAKE_KEYPRESS_STATE(keyCode | 0x8000, modifiers, 0)))) {
                      return;
-@@ -417,7 +472,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+@@ -417,7 +474,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
              case SDL_SCANCODE_RGUI:
                  keyCode = 0x5C;
                  modifiers |= MODIFIER_EXTENDED;
@@ -383,7 +385,7 @@ index 5174106..6974f47 100644
                          (event->state == SDL_PRESSED ||
                           !m_KeysDown.contains(MAKE_KEYPRESS_STATE(keyCode | 0x8000, modifiers, 0)))) {
                      return;
-@@ -531,6 +586,8 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+@@ -531,6 +588,8 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
  
  void SdlInputHandler::raiseAllKeys()
  {
@@ -394,10 +396,10 @@ index 5174106..6974f47 100644
      }
 diff --git a/app/streaming/input/macinput.h b/app/streaming/input/macinput.h
 new file mode 100644
-index 0000000..95f9cb6
+index 00000000..807519c3
 --- /dev/null
 +++ b/app/streaming/input/macinput.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,27 @@
 +#pragma once
 +
 +#include "SDL_compat.h"
@@ -417,6 +419,9 @@ index 0000000..95f9cb6
 +    // Input is only sent while active. Going inactive releases anything held down.
 +    void setActive(bool active, bool swapButtons);
 +
++    // Option and Command as macOS sees them. Called for every key event, on the main thread.
++    void followModifiers(Uint16 modifiers);
++
 +    // True if the SDL event repeats input that was already sent from here
 +    bool alreadySentMotion(Uint32 eventTicks);
 +    bool alreadySentButton(Uint8 sdlButton, Uint32 eventTicks);
@@ -424,10 +429,10 @@ index 0000000..95f9cb6
 +}
 diff --git a/app/streaming/input/macinput.mm b/app/streaming/input/macinput.mm
 new file mode 100644
-index 0000000..eae43a3
+index 00000000..970463e4
 --- /dev/null
 +++ b/app/streaming/input/macinput.mm
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,420 @@
 +#include "macinput.h"
 +
 +#include <Limelight.h>
@@ -546,18 +551,26 @@ index 0000000..eae43a3
 +    }
 +}
 +
++static bool isModifier(uint32_t key)
++{
++    return key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI;
++}
++
++// macOS can swap Option and Command for one keyboard (System Settings > Keyboard > Modifier Keys),
++// but the device itself still reports the old key. Sending both would hold Alt and Windows together,
++// and with Control and Shift that is the Office shortcut. So these always come from macOS.
++static bool isSwappable(uint32_t key)
++{
++    return key == SDL_SCANCODE_LALT || key == SDL_SCANCODE_LGUI || key == SDL_SCANCODE_RALT || key == SDL_SCANCODE_RGUI;
++}
++
 +// HID keyboard usages are the same numbers as SDL scancodes. The keys left out here
 +// are ones that macOS reports differently, so SDL's events are used for them.
 +static bool isDirectKey(uint32_t key)
 +{
 +    return (key >= SDL_SCANCODE_A && key <= SDL_SCANCODE_F12 && key != SDL_SCANCODE_NONUSHASH && key != SDL_SCANCODE_CAPSLOCK) ||
 +           (key >= SDL_SCANCODE_HOME && key <= SDL_SCANCODE_KP_PERIOD) ||
-+           (key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI);
-+}
-+
-+static bool isModifier(uint32_t key)
-+{
-+    return key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI;
++           (isModifier(key) && !isSwappable(key));
 +}
 +
 +// Must be called with s_Lock held
@@ -788,6 +801,12 @@ index 0000000..eae43a3
 +    }
 +}
 +
++// Must be called with s_Lock held
++static void followLocked(Uint16 modifiers)
++{
++    s_Modifiers = (s_Modifiers & ~(KMOD_ALT | KMOD_GUI)) | (modifiers & (KMOD_ALT | KMOD_GUI));
++}
++
 +void MacInput::setActive(bool active, bool swapButtons)
 +{
 +    std::lock_guard<std::mutex> lock(s_Lock);
@@ -797,6 +816,13 @@ index 0000000..eae43a3
 +    }
 +    s_Active = active;
 +    s_SwapButtons = swapButtons;
++    followLocked(SDL_GetModState());
++}
++
++void MacInput::followModifiers(Uint16 modifiers)
++{
++    std::lock_guard<std::mutex> lock(s_Lock);
++    followLocked(modifiers);
 +}
 +
 +static bool alreadySent(Uint32 sentTicks, Uint32 eventTicks)
@@ -828,7 +854,7 @@ index 0000000..eae43a3
 +    return isDirectKey(scancode) && alreadySent(s_LastKeyTicks[scancode], eventTicks);
 +}
 diff --git a/app/streaming/input/mouse.cpp b/app/streaming/input/mouse.cpp
-index d33dd8e..b905af6 100644
+index d33dd8e7..b905af6d 100644
 --- a/app/streaming/input/mouse.cpp
 +++ b/app/streaming/input/mouse.cpp
 @@ -4,6 +4,10 @@
@@ -883,7 +909,7 @@ index d33dd8e..b905af6 100644
              x = event->x;
 diff --git a/app/streaming/macwindow.h b/app/streaming/macwindow.h
 new file mode 100644
-index 0000000..8f8a00b
+index 00000000..8f8a00b4
 --- /dev/null
 +++ b/app/streaming/macwindow.h
 @@ -0,0 +1,10 @@
@@ -899,7 +925,7 @@ index 0000000..8f8a00b
 +}
 diff --git a/app/streaming/macwindow.mm b/app/streaming/macwindow.mm
 new file mode 100644
-index 0000000..8bba943
+index 00000000..8bba9439
 --- /dev/null
 +++ b/app/streaming/macwindow.mm
 @@ -0,0 +1,23 @@
@@ -927,7 +953,7 @@ index 0000000..8bba943
 +    }
 +}
 diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
-index 977f4a2..f872899 100644
+index 977f4a24..f8728992 100644
 --- a/app/streaming/session.cpp
 +++ b/app/streaming/session.cpp
 @@ -1417,6 +1417,20 @@ void Session::getWindowDimensions(int desiredWidth, int desiredHeight, bool only
