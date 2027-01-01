@@ -45,6 +45,9 @@ final class Input {
         }
     }
 
+    /// Cancels a drag that is still going on the Mac, so letting go outside the Mac windows drops nothing there.
+    func escape() { key(53, true, repeating: false); key(53, false, repeating: false) }
+
     func releaseAll() {
         for k in keys { keys.remove(k); key(k, false, repeating: false) }
         for b in buttons { buttons.remove(b); button(b, false, 1) }

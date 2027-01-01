@@ -16,4 +16,16 @@ ok("PC proof", Wire.check(m3!.subdata(in: 65..<129), Wire.connectProof("pc", t, 
 ok("Mac proof", Wire.check(b("message4_plain").dropFirst(), Wire.connectProof("mac", t, pc: b("pc_public"), mac: b("mac_public")), by: b("mac_public")))
 ok("frame 3 again is refused", toMac.open(b("frame3").dropFirst(4)) == nil); ok("frame 5 opens after it", toMac.open(b("frame5_pc_counter_1").dropFirst(4)) == b("message5_plain"))
 ok("a point off the curve is refused", Wire.keys(.init(), Data(repeating: 7, count: 64), t) == nil && !Wire.check(b("pair_sig_pc"), p, by: Data(count: 64)))
+// sharing messages follow message 4 on the Mac -> PC side
+var mac2 = Wire.keys(try! .init(rawRepresentation: b("mac_one_private")), b("body1_side_right_1270x1360").subdata(in: 2..<66), t)!.toPC
+_ = mac2.seal(b("message4_plain"))
+let shares = ["clip", "offer", "data", "done"]
+ok("sharing frames are identical", shares.enumerated().allSatisfy { mac2.seal(b("share_\($1)_plain")) == b("share_\($1)_frame_mac_counter_\($0 + 1)") })
+let offer = try? JSONSerialization.jsonObject(with: b("share_offer_plain").dropFirst()) as? [String: Any]
+ok("offer reads, data and done match", (offer?["files"] as? [[String: Any]])?.first?["size"] as? Int == 5 && b("share_done_plain").dropFirst(5) == Wire.hash(b("share_data_plain").dropFirst(5)))
+let names = v["name_cases"]!.split(separator: "\n", omittingEmptySubsequences: false).map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+for c in names where Wire.safeName(c[0]) != c[1] { print("  name \(c[0].debugDescription) became \(Wire.safeName(c[0]).debugDescription), not \(c[1].debugDescription)") }
+ok("names made safe (\(names.count) cases)", names.allSatisfy { Wire.safeName($0[0]) == $0[1] })
+let numbered = v["numbered_cases"]!.split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }
+ok("numbered names", numbered.allSatisfy { Wire.numbered($0[0], Int($0[1])!) == $0[2] })
 print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); exit(bad == 0 ? 0 : 1)

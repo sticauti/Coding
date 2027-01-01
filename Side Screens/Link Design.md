@@ -33,6 +33,9 @@ The commitment stops an attacker in the middle from searching for a matching num
 ## Messages
 4-byte length (at most 8 MB, and covered by the message check), then the encrypted message; its first byte is the kind (picture, input, state, ping). This replaces WebSocket, so there is one simple format. Pictures stay H.264.
 
+## Clipboard and files
+Copied text, copied files and dropped files travel over the same proven, encrypted connection as new message kinds: no new port, listener or protocol. Only what the person copies or drops is sent. Files are offered first, sent in pieces of at most 256 KB with no more than 1 MB waiting, so the picture keeps flowing; they are streamed to disk under a hidden name, checked by size and SHA-256, and only then renamed, never over an existing file. They land in Downloads (a drop on the PC's desktop: Desktop), and after a copy the clipboard holds them, so paste works in Finder and Explorer. Exact bytes: "Sharing" in `Link Bytes.md`.
+
 ## Permissions and privacy
 - Mac: Screen Recording and Accessibility, each asked for with a plain reason, when first needed. Local Network is asked by macOS.
 - PC: no admin rights.

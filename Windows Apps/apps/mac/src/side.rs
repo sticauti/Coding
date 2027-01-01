@@ -1,9 +1,9 @@
 //! One Mac window, in a small program of its own. The video has its own thread, so input never waits for a picture.
-use crate::{known::{self, Known}, link::{self, In, Out}, picture::Screen, secure, trust, waiting::Waiting};
+use crate::{known::{self, Known}, link::{self, In, Out}, picture::Screen, secure, share, trust, waiting::Waiting};
 use serde_json::json;
 use shared::log;
 use std::{cell::RefCell, ffi::c_void, net::{Shutdown, TcpStream}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, mpsc::{sync_channel, SyncSender, TrySendError}, Mutex}, time::{Duration, Instant}};
-use windows::{core::{w, BOOL, HSTRING, PCWSTR}, Win32::{Foundation::*, Graphics::{Dwm::*, Gdi::*}, System::{Com::{CoInitializeEx, COINIT_MULTITHREADED}, LibraryLoader::GetModuleHandleW}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::SetCurrentProcessExplicitAppUserModelID, WindowsAndMessaging::*}}};
+use windows::{core::{w, BOOL, HSTRING, PCWSTR}, Win32::{Foundation::*, Graphics::{Dwm::*, Gdi::*}, System::{Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED}, LibraryLoader::GetModuleHandleW}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::{DragAcceptFiles, DragFinish, ITaskbarList3, SetCurrentProcessExplicitAppUserModelID, TaskbarList, HDROP, TBPF_NOPROGRESS, TBPF_NORMAL}, WindowsAndMessaging::*}}};
 
 /// How this program ends when the PC's key can't be opened.
 pub const NO_KEY: i32 = 3;
@@ -21,14 +21,14 @@ static ASKED: AtomicU64 = AtomicU64::new(0); // the size the Mac was last told
 static LIVE: AtomicBool = AtomicBool::new(false);
 pub static SHOWN: AtomicU32 = AtomicU32::new(0);
 
-struct Ui { video: HWND, right: bool, dir: f64, wait: Option<Waiting>, start: Instant, clicks: (u32, POINT, u32, u16), buttons: u32 }
+struct Ui { bar: Option<ITaskbarList3>, video: HWND, right: bool, dir: f64, wait: Option<Waiting>, start: Instant, clicks: (u32, POINT, u32, u16), buttons: u32 }
 thread_local!(static UI: RefCell<Option<Ui>> = const { RefCell::new(None) });
 
 fn split(v: u64) -> (u32, u32) { ((v >> 32) as u32, v as u32) }
 fn size() -> (u32, u32) { split(SIZE.load(Relaxed)) }
 fn even((w, h): (u32, u32)) -> (u32, u32) { (w & !1, h & !1) }
 /// A connection too slow to take what you do is ended, rather than losing a key or remembering clicks for later.
-fn send(m: Out) { let full = OUT.lock().unwrap().as_ref().is_some_and(|o| matches!(o.try_send(m), Err(TrySendError::Full(_)))); if full { hang_up() } }
+pub fn send(m: Out) { let full = OUT.lock().unwrap().as_ref().is_some_and(|o| matches!(o.try_send(m), Err(TrySendError::Full(_)))); if full { hang_up() } }
 fn hang_up() { if let Some(l) = &*LINE.lock().unwrap() { let _ = l.shutdown(Shutdown::Both); } }
 fn note(h: isize, t: &str) {
     { let mut s = SAY.lock().unwrap(); if *s == t { return } *s = t.into(); }
@@ -101,10 +101,12 @@ fn stream(main: isize, video: isize, folder: PathBuf, me: trust::Me, mut mac: Kn
         let writer = std::thread::spawn(move || link::write(line_out, rx, out));
         ASKED.store((w as u64) << 32 | h as u64, Relaxed);
         (*OUT.lock().unwrap(), *LINE.lock().unwrap()) = (Some(tx), Some(line));
+        share::begin();
         if even(size()) != (w, h) { hang_up() } // resized while connecting
         note(main, "Connecting to your Mac\nIts screen is starting.");
         if let Err(e) = watch(main, &mut l, s) { log(&format!("Picture fault, starting it again: {e}")); screen = None }
         LIVE.store(false, Relaxed);
+        share::ended();
         *OUT.lock().unwrap() = None;
         hang_up(); LINE.lock().unwrap().take();
         let _ = writer.join();
@@ -122,6 +124,7 @@ fn watch(main: isize, l: &mut link::Link, s: &mut Screen) -> windows::core::Resu
         let m = match l.next() { Ok(m) => m, Err(e) => { log(&format!("The connection ended after {} s: {e}", began.elapsed().as_secs())); return Ok(()) } };
         match m {
             In::Ping(p) => send(Out::Pong(p)),
+            In::Share(k, d) => share::got(k, d),
             In::Text(t) if t.starts_with("{\"clip\":") => {} // the clipboard isn't shared
             In::Text(t) => { ready = false; LIVE.store(false, Relaxed); note(main, &t) }
             In::Data(d) if d.len() > 9 => {
@@ -154,7 +157,7 @@ fn place(h: HWND, u: &Ui, p: POINT) -> (f64, f64) {
 fn point(l: LPARAM) -> POINT { POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 } }
 
 unsafe extern "system" fn video(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match m { WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize), WM_ERASEBKGND => LRESULT(1), _ => DefWindowProcW(h, m, w, l) }
+    match m { WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize), WM_ERASEBKGND => LRESULT(1), WM_DROPFILES => SendMessageW(GetParent(h).unwrap_or_default(), m, Some(w), Some(l)), _ => DefWindowProcW(h, m, w, l) }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -177,7 +180,9 @@ unsafe fn handle(h: HWND, u: &mut Ui, m: u32, wp: WPARAM, lp: LPARAM) -> Option<
                 SetCapture(h);
             } else { u.buttons &= !(1 << b) }
             let (x, y) = place(h, u, p);
-            send(Out::Other(json!({ "t": if down { "d" } else { "u" }, "x": x, "y": y, "b": b, "n": u.clicks.2.max(1) }).to_string()));
+            let mut m = json!({ "t": if down { "d" } else { "u" }, "x": x, "y": y, "b": b, "n": u.clicks.2.max(1) });
+            if !down && share::outside() { m["out"] = true.into() } // let go outside both Mac windows: the Mac may send what it was dragging
+            send(Out::Other(m.to_string()));
             if !down && u.buttons == 0 { return Some(LRESULT(1)).inspect(|_| { let _ = PostMessageW(Some(h), WM_APP + 2, WPARAM(0), LPARAM(0)); }) }
             if m == WM_XBUTTONDOWN || m == WM_XBUTTONUP { return Some(LRESULT(1)) }
         }
@@ -195,6 +200,15 @@ unsafe fn handle(h: HWND, u: &mut Ui, m: u32, wp: WPARAM, lp: LPARAM) -> Option<
             if let Some(c) = key(scan) { send(Out::Other(json!({ "t": "k", "c": c, "v": m == WM_KEYDOWN || m == WM_SYSKEYDOWN }).to_string())) }
         }
         WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {}
+        WM_CLIPBOARDUPDATE => share::copied(h),
+        share::NOTE => { share::put(h); SetTimer(Some(h), 3, 500, None); }
+        // Files on their way show on this window's taskbar button.
+        WM_TIMER if wp.0 == 3 => {
+            let p = share::progress();
+            if let Some(b) = &u.bar { match p { Some((a, t)) => { let _ = b.SetProgressState(h, TBPF_NORMAL); let _ = b.SetProgressValue(h, a, t); } None => { let _ = b.SetProgressState(h, TBPF_NOPROGRESS); } } }
+            if p.is_none() { let _ = KillTimer(Some(h), 3); }
+        }
+        WM_DROPFILES => { let d = HDROP(wp.0 as *mut _); let files = share::dropped(d); DragFinish(d); std::thread::spawn(move || share::offer(files, true)); }
         WM_KILLFOCUS => send(Out::Other(json!({ "t": "r" }).to_string())),
         WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT && LIVE.load(Relaxed) => { SetCursor(None); return Some(LRESULT(1)) } // the Mac draws its own
         WM_SIZE => {
@@ -268,8 +282,12 @@ pub fn run(folder: &Path, args: &[String]) {
         let (cw, ch) = client(h);
         let Ok(v) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("MacSideVideo"), None, WS_CHILD | WS_CLIPSIBLINGS, 0, 0, cw, ch, Some(h), None, Some(inst.into()), None) else { return };
         SIZE.store((cw as u64) << 32 | ch as u64, Relaxed);
+        share::watch(h); DragAcceptFiles(v, true);
+        if crate::trial() { *share::TRIAL_FOLDER.lock().unwrap() = Some(folder.to_path_buf()) }
         *SAY.lock().unwrap() = "Connecting to your Mac\nThis takes a few seconds.".into();
-        UI.with(|u| *u.borrow_mut() = Some(Ui { video: v, right, dir: if args.iter().any(|a| a == "--reverse") { -1.0 } else { 1.0 }, wait: None, start: Instant::now(), clicks: Default::default(), buttons: 0 }));
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let bar = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok().filter(|b| b.HrInit().is_ok());
+        UI.with(|u| *u.borrow_mut() = Some(Ui { bar, video: v, right, dir: if args.iter().any(|a| a == "--reverse") { -1.0 } else { 1.0 }, wait: None, start: Instant::now(), clicks: Default::default(), buttons: 0 }));
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE); // never takes the keyboard from a game
         let (a, b, folder) = (h.0 as isize, v.0 as isize, folder.to_path_buf());
         std::thread::spawn(move || stream(a, b, folder, me, mac, right));

@@ -30,6 +30,36 @@ enum Wire {
         return (Box(all.prefix(32)), Box(all.suffix(32)))
     }
 
+    /// A received file name, made safe the same way on both computers ("Sharing" in "Link Bytes.md").
+    static func safeName(_ name: String) -> String {
+        let all = name.unicodeScalars
+        var s = String(all.lastIndex { $0 == "/" || $0 == "\\" }.map { all[all.index(after: $0)...] } ?? all[...])
+        let hidden: [ClosedRange<UInt32>] = [0...0x1f, 0x7f...0x9f, 0x200b...0x200f, 0x202a...0x202e, 0x2060...0x2069, 0xfeff...0xfeff]
+        var u = String.UnicodeScalarView()
+        for c in s.unicodeScalars where !hidden.contains(where: { $0.contains(c.value) }) { u.append("<>:\"|?*".unicodeScalars.contains(c) ? "_" : c) }
+        s = String(u)
+        while s.unicodeScalars.first == " " { s.unicodeScalars.removeFirst() }
+        while let l = s.unicodeScalars.last, l == " " || l == "." { s.unicodeScalars.removeLast() }
+        if s.isEmpty { s = "file" }
+        let stem = String(s.unicodeScalars.prefix { $0 != "." }).uppercased(), st = Array(stem.unicodeScalars)
+        if ["CON", "PRN", "AUX", "NUL"].contains(stem) || (st.count == 4 && ["COM", "LPT"].contains(String(String.UnicodeScalarView(st.prefix(3)))) && ("1"..."9").contains(st[3])) { s = "_" + s }
+        if s.utf8.count > 200 {
+            func cut(_ t: String, _ n: Int) -> String { var o = String.UnicodeScalarView(); for c in t.unicodeScalars { if String(o).utf8.count + String(c).utf8.count > n { break }; o.append(c) }; return String(o) }
+            if let dot = s.unicodeScalars.lastIndex(of: "."), dot != s.unicodeScalars.startIndex, String(s.unicodeScalars[dot...]).utf8.count <= 20 {
+                let ext = String(s.unicodeScalars[dot...]); s = cut(String(s.unicodeScalars[..<dot]), 200 - ext.utf8.count) + ext
+            } else { s = cut(s, 200) }
+        }
+        return s
+    }
+    /// The name for the n-th file of that name in a folder: "clip.mov", "clip (2).mov", ...
+    static func numbered(_ name: String, _ n: Int) -> String {
+        guard n > 1 else { return name }
+        if let dot = name.unicodeScalars.lastIndex(of: "."), dot != name.unicodeScalars.startIndex {
+            return String(name.unicodeScalars[..<dot]) + " (\(n))" + String(name.unicodeScalars[dot...])
+        }
+        return name + " (\(n))"
+    }
+
     /// One direction of the encrypted link. Each message has its own number, so a repeat, a gap or a changed byte can't be opened.
     struct Box {
         private let key: SymmetricKey

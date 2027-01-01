@@ -1,5 +1,5 @@
 {
-  "note": "Tests only. These private keys are public. All values are hex except number.",
+  "note": "Tests only. These private keys are public. All values are hex except number, name_cases and numbered_cases (tab-separated text, one case per line).",
   "pc_private": "e0e3e3302db4bf4f369c5763d24bb8d6289ce566bf107704cf48b7180f830fd3",
   "mac_private": "4bbe0a7686549d29b3f71dce99f2ab8c7242a9f76f93573f932156c92b74966b",
   "pc_one_private": "1621d6069fe7a23d6e827c31190f64cd8cd12c900ed4b77bcb09fa534418d3c0",
@@ -24,5 +24,15 @@
   "message4_plain": "025d4d5c2425f39d6c5adb68313b5fdba93f6ef648c4d8db007c635d56351b8ae1c5cd5ea547d1edcb0f16b3dd0f8262b8f7cd12506ab64bd2a4114593d6b09bb9",
   "frame4": "00000051defd3787a866a8e2b5a943540942dd79e7ece62638667ae351d6bb9bf86125f523c2d12b2bf6dfb2e8ef6f30f49c3f9be97fdc844e050c4435c86d73cb2c603f4cf1856dad7c64a58aeb337d1d9e369afd",
   "message5_plain": "68656c6c6f2066726f6d20746865207063",
-  "frame5_pc_counter_1": "000000212fab9d7edbc84eaef93a15b1122bcefe398fba9e2c0088303a4630fe99c9d87c21"
+  "frame5_pc_counter_1": "000000212fab9d7edbc84eaef93a15b1122bcefe398fba9e2c0088303a4630fe99c9d87c21",
+  "share_clip_plain": "1568656c6c6f2066726f6d20746865206d61630a6c696e652074776f20e29c93",
+  "share_clip_frame_mac_counter_1": "000000309f9624e062b82501860fb4f82700dabfc2d50e3bc1f43147a4678ad2798304712639a301b8c2ab63731006de6d1ca5e2",
+  "share_offer_plain": "167b226964223a312c2264726f70223a66616c73652c2266696c6573223a5b7b226e616d65223a22636c69702e6d6f76222c2273697a65223a357d5d7d",
+  "share_offer_frame_mac_counter_2": "0000004d17f5a139f1675ea2d118a2f37091616c32ce59823e15a2c2d0ecaf2744ac2f82fd69f4d3729678ca9361815ae7e084e5ddbae91465bde326de02d3e849beb60f7ba011c03a61d2c23e04b97de1",
+  "share_data_plain": "180000000168656c6c6f",
+  "share_data_frame_mac_counter_3": "0000001a436e54dbad9f129688815047111acf764392a8744f5fc56b66c8",
+  "share_done_plain": "19000000012cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "share_done_frame_mac_counter_4": "00000035d42f4ad344be92b0d29f5a1d2740cd31a80482b77f97b0d01da4ebe83d5e5c71cac6529a7ebdbc49e31d5d4998f23f39b4af8d541b",
+  "name_cases": "../../evil:na|me.txt\tevil_na_me.txt\nC:\\Users\\someone\\report.pdf\treport.pdf\n  spaced name. . \tspaced name\ncon.txt\t_con.txt\nCOM7\t_COM7\ncom0.txt\tcom0.txt\nlpt1\t_lpt1\nconsole.txt\tconsole.txt\na‮gpj.exe\tagpj.exe\n...\tfile\n\tfile\nfolder/\tfile\nbell\u0007here\tbellhere\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.mov\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.mov\néééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\téééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\n.hidden\t.hidden\nwhat?.txt\twhat_.txt\n<a>*\"b\".txt\t_a___b_.txt\n﻿zero​width\tzerowidth",
+  "numbered_cases": "clip.mov\t2\tclip (2).mov\n.hidden\t3\t.hidden (3)\nnoext\t2\tnoext (2)\na.b.c\t10\ta.b (10).c\nclip.mov\t1\tclip.mov"
 }

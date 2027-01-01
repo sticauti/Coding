@@ -237,6 +237,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var stats: [String: String] = [:]
     let link = Link(folder: folder, port: linkPort, local: testing && env["SIDE_NETWORK"] == nil)
     lazy var pairing = PairingWindow(link)
+    /// Tests use their own pasteboards and folder, never the real ones.
+    let share = testing
+        ? Share(board: NSPasteboard(name: .init("SideScreensTest-\(getpid())")), drag: NSPasteboard(name: .init("SideScreensTestDrag-\(getpid())")), downloads: folder.appendingPathComponent("Downloads"))
+        : Share(board: .general, drag: NSPasteboard(name: .drag), downloads: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
 
     func applicationDidFinishLaunching(_ n: Notification) {
         if testing {
@@ -269,7 +273,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Tests pair by typing: "pair", then "yes" or "no".
     func testPairing() {
         link.onPairing = { log("pairing: \($0)") }
-        DispatchQueue.global().async { while let l = readLine() { DispatchQueue.main.async { switch l { case "pair": self.link.openPairing(); case "yes": self.link.answer(true); case "no": self.link.answer(false); case "forget": self.forget(); default: break } } } }
+        DispatchQueue.global().async { while let l = readLine() { DispatchQueue.main.async { switch l { case "pair": self.link.openPairing(); case "yes": self.link.answer(true); case "no": self.link.answer(false); case "forget": self.forget(); default: self.testShare(l) } } } }
+    }
+    /// Tests copy and drag by typing: "copy <text>", "copyfiles <path>|<path>", "dragfiles <path>|<path>", "paste".
+    func testShare(_ l: String) {
+        let (word, rest) = (l.prefix { $0 != " " }, String(l.drop { $0 != " " }.dropFirst()))
+        let urls = rest.split(separator: "|").map { URL(fileURLWithPath: String($0)) as NSURL }
+        switch word {
+        case "copy": share.board.clearContents(); share.board.setString(rest.replacingOccurrences(of: "\\r", with: "\r").replacingOccurrences(of: "\\n", with: "\n"), forType: .string)
+        case "copyprivate": share.board.clearContents(); share.board.setString(rest, forType: .string); share.board.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        case "copyfiles": share.board.clearContents(); share.board.writeObjects(urls)
+        case "dragfiles": share.drag.clearContents(); share.drag.writeObjects(urls)
+        case "paste":
+            let files = (share.board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).map(\.path)
+            let text = share.board.string(forType: .string).map { Data($0.utf8) } ?? Data()
+            log("pasteboard: text \(Wire.hash(text).map { String(format: "%02x", $0) }.joined()) files \(files.joined(separator: "|"))")
+        default: break
+        }
     }
     @objc func openPairing() { pairing.open() }
     /// Opening the app again shows pairing until a PC is paired.
@@ -284,14 +304,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let side = sides[r.side], old = side.client, client = Client(c)
         side.client = client; old?.link.end()
         client.onRoom = { [weak side] in side?.key() }
-        c.onEnd = { [weak self, weak side, weak client] in if let side, let client, side.client === client { self?.left(side) } }
-        c.onMessage = { [weak self, weak side, weak client] kind, d in if let side, let client, side.client === client, kind == .input { self?.got(d, side, client) } }
+        c.onEnd = { [weak self, weak side, weak client, unowned c] in self?.share.ended(c); if let side, let client, side.client === client { self?.left(side) } }
+        c.onMessage = { [weak self, weak side, weak client, unowned c] kind, d in
+            guard let self, let side, let client, side.client === client else { return }
+            if kind == .input { self.got(d, side, client) } else { self.share.got(kind, d, from: c) }
+        }
         log("\(side.name): PC connected, \(r.width)x\(r.height)")
         side.stop(); side.size = (r.width & ~1, r.height & ~1)
         c.start()
+        sharing()
         if desktop.here { client.hold() }
         update(after: 0.7)   // both windows report their size within a moment of each other
     }
+
+    /// Copies go through the left window when it is there, otherwise the right.
+    func sharing() { share.channel = sides.compactMap { $0.client?.link }.first }
 
     func got(_ d: Data, _ side: Side, _ client: Client) {
         guard let m = json(d) else { return }
@@ -305,13 +332,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         default: let b = desk.bounds
             // On the way back to the Mac everything was let go. A late press must not stay held.
             guard case .sides = now, !desktop.here, !quitting, desk.running, b.width > 0 else { return }
+            let t = m["t"] as? String
+            if t == "d" { share.press() }
+            // Let go outside both Mac windows with files on the move: cancel the drag here and send the files over.
+            let out = t == "u" && m["out"] as? Bool == true ? share.dragged() : nil
+            if out != nil { side.input.escape() }
             side.input.handle(m, bounds: CGRect(x: b.minX + CGFloat(side.x), y: b.minY, width: CGFloat(side.size.w), height: CGFloat(side.size.h)), all: b)
+            if let out { share.offer(out, drop: true, on: client.link) }
         }
     }
 
     func left(_ side: Side) {
         guard side.client != nil else { return }
-        side.client = nil; side.leftAt = hostSeconds()
+        side.client = nil; side.leftAt = hostSeconds(); sharing()
         side.stop(); desk.cut(for: sides); stats[side.name] = nil
         log("\(side.name): PC left")
         update(after: leaveDelay + 0.1)
@@ -408,6 +441,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !CGPreflightScreenCaptureAccess() { add("Allow Screen Recording…", #selector(openScreen)) }
         if !AXIsProcessTrusted() { add("Allow Accessibility…", #selector(openAX)) }
         if link.lost { add("The pairing was lost. Pair a PC again.") }
+        if let s = share.status { add(s) }
         for s in sides where link.isPaired { add("\(s.name.capitalized) side: \(s.client == nil ? "waiting for the PC" : stats[s.name] ?? "connected")") }
         menu.addItem(.separator())
         for s in sides where desk.id != 0 && s.client != nil { add("Move Front Window to \(s.name.capitalized) Side", #selector(bringFront), tag: s.index) }

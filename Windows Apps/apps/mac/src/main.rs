@@ -6,6 +6,7 @@ mod link;
 mod mac;
 mod picture;
 mod secure;
+mod share;
 mod side;
 mod trust;
 mod waiting;
