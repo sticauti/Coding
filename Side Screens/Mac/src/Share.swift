@@ -145,10 +145,7 @@ final class Share {
                 DispatchQueue.main.async { [self] in
                     guard !o.over else { return }
                     switch p {
-                    case .data(let d):
-                        o.channel.send(.data, Share.id(o.id) + d) { [self] in
-                            o.waiting -= 1; o.sent += Int64(d.count); pump(k)
-                        }
+                    case .data(let d): o.channel.send(.data, Share.id(o.id) + d); o.sent += Int64(d.count)   // room again once the PC says it is written
                     case .done(let h): o.waiting -= 1; o.channel.send(.done, Share.id(o.id) + h); pump(k)
                     case .end: o.over = true; sending[k] = nil; log("share: sent \(o.files.count) files"); onChange?()
                     case .fault: log("share: a file changed or couldn't be read, transfer stopped"); stopSending(k, tell: true)
@@ -234,7 +231,7 @@ final class Share {
         if kind == .data { i.received += Int64(rest.count) }
         io.async {
             do {
-                if kind == .data { try i.write(rest); return }
+                if kind == .data { try i.write(rest); DispatchQueue.main.async { if self.getting[k] === i { c.send(.written, Share.id(n)) } }; return }
                 guard rest.count == 32 else { throw Incoming.Fault() }
                 if try i.done(rest) { DispatchQueue.main.async { self.arrived(k, i) } }
             } catch {
@@ -270,13 +267,16 @@ final class Share {
     func got(_ kind: Channel.Kind, _ d: Data, from c: Channel) {
         switch kind {
         case .clip:
-            guard c === channel, let t = String(data: d, encoding: .utf8) else { return }
+            guard c === channel, let t = String(data: d, encoding: .utf8), t != board.string(forType: .string) else { return }
             stopCopies()
             board.clearContents(); board.setString(t, forType: .string); seen = board.changeCount
             log("share: received copied text, \(d.count) bytes")
         case .offer: if let m = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { offered(m, c) }
         case .answer: if let m = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { answered(m, c) }
         case .data, .done: piece(kind, d, c)
+        case .written:
+            guard let n = Share.id(d), let o = sending[Key(channel: ObjectIdentifier(c), id: n)], o.waiting > 0 else { return }
+            o.waiting -= 1; pump(Key(channel: ObjectIdentifier(c), id: n))
         case .stop:
             guard let n = Share.id(d) else { return }
             let k = Key(channel: ObjectIdentifier(c), id: n)

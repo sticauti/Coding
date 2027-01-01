@@ -38,7 +38,7 @@ private func readFrame(_ c: NWConnection, allowed: @escaping (Int) -> Bool, _ th
 
 /// A proven, encrypted connection to the paired PC. Used on the main thread.
 final class Channel {
-    enum Kind: UInt8 { case picture = 0x10, state = 0x11, input = 0x12, ping = 0x13, pong = 0x14, clip = 0x15, offer = 0x16, answer = 0x17, data = 0x18, done = 0x19, stop = 0x1A }
+    enum Kind: UInt8 { case picture = 0x10, state = 0x11, input = 0x12, ping = 0x13, pong = 0x14, clip = 0x15, offer = 0x16, answer = 0x17, data = 0x18, done = 0x19, stop = 0x1A, written = 0x1B }
     private let c: NWConnection
     private var out: Wire.Box, `in`: Wire.Box
     private var over = false, heard = Date(), timer: Timer?

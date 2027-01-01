@@ -1,0 +1,12 @@
+# Side Screens: learnings
+
+- 2027-01-01: Clipboard and file sharing added as message kinds 15 to 1A over the existing link ("Sharing" in `Link Bytes.md`). No new port or listener. Mac 2.1, PC 3.3.0.
+- 2027-01-01: The PC app type-checks on a Mac: `cargo check -p macsides --target x86_64-pc-windows-msvc` in a copy of `Windows Apps/apps` whose `shared/build-app.rs` is replaced by an empty `main` (the resource compiler only exists on Windows). Catches type errors in seconds; tests still run on the PC.
+- 2027-01-01: To keep macOS permissions when replacing the installed Mac app, build with the installed copy's bundle id and signing identity (`SIGN=... BUNDLE_ID=... Mac/build.sh`) and compare `codesign -d -r-` of both: same designated requirement = Screen Recording and Accessibility stay allowed.
+- 2027-01-01: `Mac/test/share.mjs` on loopback: 40 MB Mac -> pretend PC in about 60 ms with 256 KB pieces and 4 waiting; pictures kept flowing. A loopback test finishes 200 MB before a "newer copy" can stop it, so the test pauses the pretend PC's socket first.
+- 2027-01-01: Test-mode stdin lines end at `\n`, so a `\r\n` can't be typed; the test `copy` command turns the two characters `\r` and `\n` into real ones.
+- 2027-01-01: Windows `std::fs::rename` replaces an existing file. To never overwrite, received files are moved with `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, trying `name (2)`, `name (3)`... until one is free.
+- 2027-01-01: Real LAN, gigabit wire: 2,637,440,272-byte video Mac -> PC in about 22 s (about 118 MB/s) and back in 22.6 s, SHA-256 equal both ways; 64 MB PC -> Mac in 1.4 s. But the picture delay went from about 12 ms to 113-128 ms (Mac -> PC) and 48-53 ms (PC -> Mac): limiting what the app holds doesn't limit the system's send buffer. Fix: the receiver confirms each piece (`1B`) and the sender keeps at most 4 unconfirmed.
+- 2027-01-01: Windows PowerShell's `Set-Clipboard` fires WM_CLIPBOARDUPDATE twice for one copy, so the PC offered each copy twice. Same copy within 1.5 s is now skipped.
+- 2027-01-01: A program started by a delegated T3 agent (even through an installer it ran) is closed when that agent finishes: the PC app vanished 10 s after the agent's last step, with no log line or crash record. Start installs detached, e.g. `Invoke-CimMethod Win32_Process -MethodName Create`.
+- 2027-01-01: A dot at the start of a name doesn't hide a file on Windows; the PC's temporary file now has the Hidden attribute, cleared after the rename.

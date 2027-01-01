@@ -51,9 +51,10 @@ Only what the person copies or drops is sent. Nothing is sent when the copied it
 - `18` data, from the offering side: `id (4) | bytes`, 1 to 262,144 bytes. The files' bytes in offer order, back to back.
 - `19` file done, from the offering side: `id (4) | H(file)`, once per file right after its last byte (straight away for an empty file).
 - `1A` stop, from the offering side: `id (4)`. The file changed, couldn't be read, or a newer copy replaced it.
+- `1B` written, from the receiving side: `id (4)`, once for every data message, after its bytes are on disk.
 
 Rules:
-- The offering side keeps at most 4 data messages (1 MB) waiting to be sent, so pictures, input and pings keep going between them. Reading and writing files never happens on the thread that handles input.
+- The offering side keeps at most 4 data messages (1 MB) that have no `1B` yet. Counting only what the app still holds isn't enough: the system's own send buffer takes many MB and pictures would wait behind it (measured: 12 ms became 115 ms). With the `1B` count, at most 1 MB is ahead of a picture, about 9 ms on gigabit, and a slow disk slows the sender instead of filling memory. Reading and writing files never happens on the thread that handles input.
 - The receiver writes each file to a hidden temporary name in the destination folder, refuses more bytes than offered, checks the size and hash at `19`, then renames it. It never overwrites: `clip.mov` becomes `clip (2).mov`, `clip (3).mov` and so on. A stop, a wrong hash or a closed connection removes the unfinished file. A fault stops that transfer (answer `go` false), not the connection.
 - The receiver declines when the disk would be left with less than 1 GB.
 - Names are made safe the same way on both sides: keep the part after the last `/` or `\`; remove control and direction characters (U+0000 to U+001F, U+007F to U+009F, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF); replace each of `< > : " | ? *` with `_`; remove spaces from the start and spaces and dots from the end; an empty name becomes `file`; a Windows device name before the first dot (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9, any case) gets `_` in front; longer than 200 bytes is cut at a character, keeping an extension of up to 20 bytes.
@@ -61,6 +62,7 @@ Rules:
 - Copies go through one window only, the sharing window: left if it is connected, otherwise right. The Mac sends text and copy offers only there and takes them only from there (both PC windows watch the clipboard). Drops go through the window they happened on. A newer copy on either computer stops copies still in progress.
 - Dragging out of a Mac window: input `u` carries `"out":true` when the button is let go outside both Mac windows. If a file drag started on the Mac since the press, the Mac cancels that drag (Escape) before letting go, then offers the dragged files with `drop` true.
 - Dropping files on a Mac window: the PC offers them with `drop` true; they go to the Mac's Downloads folder.
+- The PC sees one copy as two clipboard changes, so a copy identical to the one before within 1.5 seconds isn't sent again. The Mac ignores text that is already on its pasteboard.
 - An older app ignores these kinds (PC) or closes the connection on them (Mac), so update both.
 
 ## Finding the Mac

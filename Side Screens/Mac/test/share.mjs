@@ -16,9 +16,10 @@ async function side(n) {
   const r = await connect(port, pc, mac, {side: n}); r.got = []; r.pics = 0; r.files = {};
   r.c.q.splice(0); r.c.got = b => { let x; try { x = r.inn.open(b); } catch { r.bad++; return; }
     const k = x[0], d = x.subarray(1);
-    if (k === 0x10) r.pics++; else if (k === 0x13) r.send(0x14, d); else if (k === 0x18) { const id = d.readUInt32BE(0); (r.files[id] ??= []).push(d.subarray(4)); r.biggest = Math.max(r.biggest ?? 0, d.length - 4); }
+    if (k === 0x10) r.pics++; else if (k === 0x13) r.send(0x14, d); else if (k === 0x18) { const id = d.readUInt32BE(0); (r.files[id] ??= []).push(d.subarray(4)); r.biggest = Math.max(r.biggest ?? 0, d.length - 4); if (!r.hold) r.send(0x1b, d.subarray(0, 4)); else r.held.push(d.subarray(0, 4)); }
+    else if (k === 0x1b) r.written = (r.written ?? 0) + 1;
     else if (k !== 0x11 && k !== 0x14) r.got.push([k, k === 0x16 || k === 0x17 ? JSON.parse(d) : Buffer.from(d)]); };
-  r.next = async kind => { await until(() => r.got.some(m => m[0] === kind)); const i = r.got.findIndex(m => m[0] === kind); return i < 0 ? null : r.got.splice(i, 1)[0][1]; };
+  r.held = []; r.next = async kind => { await until(() => r.got.some(m => m[0] === kind)); const i = r.got.findIndex(m => m[0] === kind); return i < 0 ? null : r.got.splice(i, 1)[0][1]; };
   return r;
 }
 /// Sends files the way the PC does: offer, wait for the answer, pieces, one done per file. o.spoil breaks something.
@@ -53,6 +54,12 @@ const got = Buffer.concat(L.files[o.id] ?? []);
 ok(`40 MB arrives whole in ${ms} ms, pieces at most 256 KB`, got.equals(big) && L.biggest <= 262144 && dones[0].subarray(4).equals(H(big)) && dones[1].subarray(4).equals(H(Buffer.alloc(0))));
 ok(`pictures kept coming meanwhile (${L.pics - before})`, L.pics - before > 0);
 
+// a PC that doesn't confirm pieces gets no more than four
+L.hold = true; fs.writeFileSync(src + '/four.bin', crypto.randomBytes(3 << 20)); await type(`copyfiles ${src}/four.bin`); o = await L.next(0x16); L.send(0x17, JSON.stringify({id: o.id, go: true})); await wait(800);
+ok(`at most four pieces without a confirmation (${L.files[o.id]?.length})`, L.files[o.id]?.length === 4);
+L.hold = false; L.held.splice(0).forEach(x => L.send(0x1b, x)); await until(() => L.got.some(m => m[0] === 0x19));
+ok('confirming lets the rest follow', Buffer.concat(L.files[o.id]).equals(fs.readFileSync(src + '/four.bin'))); L.got = L.got.filter(m => m[0] !== 0x19);
+
 // a transfer stopped by a newer copy
 const huge = src + '/huge.bin'; fs.writeFileSync(huge, crypto.randomBytes(200 << 20));
 await type(`copyfiles ${huge}`); o = await L.next(0x16); L.send(0x17, JSON.stringify({id: o.id, go: true})); await until(() => (L.files[o.id]?.length ?? 0) > 2);
@@ -62,6 +69,7 @@ await wait(500); const n1 = L.files[o.id].length; await wait(500); ok('and nothi
 // files from the PC
 const a = crypto.randomBytes(3 << 20), b = Buffer.from('second');
 let ans = await give(L, 7, [['../../evil:na|me.txt', a], ['b.txt', b]]); await wait(600);
+ok(`each piece from the PC is confirmed once written (${L.written})`, L.written === 13);
 ok('files from the PC arrive, names made safe', ans?.go && fs.readFileSync(down + '/evil_na_me.txt').equals(a) && fs.readFileSync(down + '/b.txt').equals(b));
 p = await pasted(); ok('and the Mac clipboard holds them', p && p[2].split('|').map(f => f.split('/').pop()).join() === 'evil_na_me.txt,b.txt');
 await give(L, 8, [['b.txt', Buffer.from('third')]]); await wait(400); ok('never over an existing file: b (2).txt', fs.readFileSync(down + '/b.txt', 'utf8') === 'second' && fs.readFileSync(down + '/b (2).txt', 'utf8') === 'third');

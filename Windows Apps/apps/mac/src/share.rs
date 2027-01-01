@@ -1,12 +1,12 @@
 //! Copied text, copied files and dropped files, shared with the Mac over the proven connection. See "Sharing" in "Link Bytes.md".
-//! File pieces wait behind input: at most four are queued, so a key or a click is never stuck behind a video.
+//! At most four file pieces are on their way without the Mac saying they are written, so pictures, keys and clicks never wait behind a video.
 //! Files are read and written on threads of their own. The log never holds text, file names or paths.
 use crate::link::Out;
 use serde_json::{json, Value};
 use shared::log;
-use std::{collections::HashMap, ffi::OsString, fs::File, io::{BufWriter, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf},
+use std::{collections::HashMap, ffi::OsString, fs::File, os::windows::fs::OpenOptionsExt, hash::{DefaultHasher, Hasher}, io::{BufWriter, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed}, mpsc::{sync_channel, Receiver, SyncSender}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
-use windows::{core::{w, GUID, HSTRING}, Win32::{Foundation::*, Security::Cryptography::*, Storage::FileSystem::{GetDiskFreeSpaceExW, MoveFileExW, MOVE_FILE_FLAGS},
+use windows::{core::{w, GUID, HSTRING}, Win32::{Foundation::*, Security::Cryptography::*, Storage::FileSystem::{GetDiskFreeSpaceExW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, MOVE_FILE_FLAGS},
     System::{Com::CoTaskMemFree, DataExchange::*, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}}, UI::{Shell::*, WindowsAndMessaging::*}}};
 
 pub const PIECE: usize = 262_144;
@@ -16,7 +16,7 @@ const MOST_TEXT: usize = 8_000_000;
 const SPARE: u64 = 1 << 30;
 /// Tells the window there is something to put on the clipboard.
 pub const NOTE: u32 = WM_APP + 3;
-const CLIP: u8 = 0x15; const OFFER: u8 = 0x16; const ANSWER: u8 = 0x17; const DATA: u8 = 0x18; const DONE: u8 = 0x19; const STOP: u8 = 0x1a;
+const CLIP: u8 = 0x15; const OFFER: u8 = 0x16; const ANSWER: u8 = 0x17; const DATA: u8 = 0x18; const DONE: u8 = 0x19; const STOP: u8 = 0x1a; const WRITTEN: u8 = 0x1b;
 
 // ---------- names, the same on both computers ----------
 
@@ -63,12 +63,18 @@ enum Piece { Data(Vec<u8>), Done([u8; 32]) }
 struct State { on: bool, next: u32, sending: HashMap<u32, Arc<Outgoing>>, getting: HashMap<u32, Incoming> }
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R { f(STATE.lock().unwrap().get_or_insert_with(State::default)) }
-/// File pieces waiting in the writer's queue.
+/// File pieces sent that the Mac hasn't confirmed yet.
 static QUEUED: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 static OURS: AtomicU32 = AtomicU32::new(0);
 static PUT: Mutex<Vec<Put>> = Mutex::new(Vec::new());
 static DROP_AT: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
+/// Windows reports one copy as two changes, so the same copy within a moment isn't sent twice.
+static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+fn again(what: &impl std::hash::Hash) -> bool {
+    let mut h = DefaultHasher::new(); what.hash(&mut h); let (now, sig) = (Instant::now(), h.finish());
+    let mut l = LAST.lock().unwrap(); let same = l.is_some_and(|(t, s)| s == sig && now - t < Duration::from_millis(1500)); *l = Some((now, sig)); same
+}
 static MOVED: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -91,8 +97,8 @@ pub fn ended() {
     with(|s| { for o in s.sending.values() { o.stop.store(true, Relaxed) } *s = State::default() }); // dropping the senders ends the writers
     *QUEUED.0.lock().unwrap() = 0; QUEUED.1.notify_all();
 }
-/// The writer sent one file piece.
-pub fn written() { let mut q = QUEUED.0.lock().unwrap(); *q = q.saturating_sub(1); QUEUED.1.notify_all() }
+/// The Mac wrote one file piece.
+fn written() { let mut q = QUEUED.0.lock().unwrap(); *q = q.saturating_sub(1); QUEUED.1.notify_all() }
 
 /// A newer copy on either computer replaces copies still on their way.
 fn stop_copies(s: &mut State) {
@@ -160,9 +166,10 @@ pub fn copied(h: HWND) {
         Some(Got::Text(t)) => {
             let t = text_out(&t);
             if t.len() > MOST_TEXT { log(&format!("Sharing: copied text too long to send ({} bytes)", t.len())); return }
+            if again(&t) { return }
             with(stop_copies); send(CLIP, t.into_bytes());
         }
-        Some(Got::Files(p)) if !p.is_empty() => { thread::spawn(move || offer(p, false)); }
+        Some(Got::Files(p)) if !p.is_empty() && !again(&p) => { thread::spawn(move || offer(p, false)); }
         _ => {}
     }
 }
@@ -236,7 +243,7 @@ fn send_files(o: Arc<Outgoing>) {
             h.add(&buf[..n]);
             if !room(&o) { return }
             let mut m = Vec::with_capacity(n + 4); m.extend(o.id.to_be_bytes()); m.extend(&buf[..n]);
-            crate::side::send(Out::Bulk(m));
+            send(DATA, m);
             left -= n as u64; MOVED.fetch_add(n as u64, Relaxed);
         }
         if f.read(&mut [0u8; 1]).is_ok_and(|n| n > 0) { return fault("a file changed") } // it grew since the offer
@@ -264,13 +271,13 @@ fn receive(id: u32, drop: bool, files: Vec<(String, u64)>, folder: PathBuf, seq:
         let temp = folder.join(format!(".{}.sidescreens-part", random()));
         let gone = |temp: &Path| { let _ = std::fs::remove_file(temp); };
         let fault = |temp: &Path| { gone(temp); if with(|s| s.getting.remove(&id).is_some()) { log("Sharing: a file didn't arrive whole, transfer stopped"); answer(id, false) } };
-        let (Ok(f), Some(mut h)) = (File::create_new(&temp), Hash::new()) else { return fault(&temp) };
+        let (Ok(f), Some(mut h)) = (std::fs::OpenOptions::new().write(true).create_new(true).attributes(FILE_ATTRIBUTE_HIDDEN.0).open(&temp), Hash::new()) else { return fault(&temp) };
         let (mut out, mut got) = (BufWriter::with_capacity(1 << 20, f), 0u64);
         let sum = loop {
             match rx.recv() {
                 Ok(Piece::Data(d)) => {
                     if got + d.len() as u64 > size || out.write_all(&d).is_err() { drop_file(out); return fault(&temp) }
-                    h.add(&d); got += d.len() as u64; MOVED.fetch_add(d.len() as u64, Relaxed);
+                    h.add(&d); got += d.len() as u64; MOVED.fetch_add(d.len() as u64, Relaxed); send(WRITTEN, id.to_be_bytes().to_vec());
                 }
                 Ok(Piece::Done(x)) => break x,
                 Err(_) => { drop_file(out); return gone(&temp) } // stopped, or the connection ended
@@ -278,6 +285,7 @@ fn receive(id: u32, drop: bool, files: Vec<(String, u64)>, folder: PathBuf, seq:
         };
         if got != size || h.end() != sum || out.into_inner().map(|f| f.sync_all()).is_err() { return fault(&temp) }
         let Some(to) = place(&folder, &name, &temp) else { return fault(&temp) };
+        unsafe { let _ = SetFileAttributesW(&HSTRING::from(to.as_os_str()), FILE_ATTRIBUTE_NORMAL); }
         saved.push(to);
     }
     if !with(|s| s.getting.remove(&id).is_some()) { return }
@@ -330,6 +338,7 @@ pub fn got(kind: u8, d: Vec<u8>) {
             let piece = if kind == DATA { Piece::Data(d[4..].to_vec()) } else if let Ok(h) = d[4..].try_into() { Piece::Done(h) } else { with(|s| s.getting.remove(&n)); answer(n, false); return };
             let _ = tx.send(piece);
         }
+        WRITTEN => written(),
         STOP => if let Some(n) = id() { if with(|s| s.getting.remove(&n).is_some()) { log("Sharing: the Mac stopped a transfer") } },
         _ => {}
     }

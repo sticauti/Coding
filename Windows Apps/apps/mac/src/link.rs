@@ -4,8 +4,8 @@ use std::{io::{self, BufReader, Error, Write}, net::{Shutdown, SocketAddr, TcpSt
 use windows::Win32::Networking::WinSock::*;
 
 pub enum In { Text(String), Data(Vec<u8>), Ping(Vec<u8>), Share(u8, Vec<u8>) }
-/// `Share` is a sharing message of that kind; `Bulk` a piece of a file, sent only when nothing else waits ahead of it in the queue.
-pub enum Out { Move(String), Other(String), Pong(Vec<u8>), Share(u8, Vec<u8>), Bulk(Vec<u8>) }
+/// `Share` is a sharing message of that kind.
+pub enum Out { Move(String), Other(String), Pong(Vec<u8>), Share(u8, Vec<u8>) }
 /// How many messages may wait to be sent. A person can't make that many in the time a healthy connection takes.
 pub const WAITING: usize = 2048;
 const LONGEST_PING: usize = 125;
@@ -43,7 +43,7 @@ impl Link {
                 Some(0x11) => return Ok(In::Text(tidy(&String::from_utf8_lossy(&b[1..])))),
                 Some(0x13) if b.len() > LONGEST_PING + 1 => return Err(Error::other("a ping that long isn't one")),
                 Some(0x13) => { b.remove(0); return Ok(In::Ping(b)) }
-                Some(&k @ 0x15..=0x1a) => { b.remove(0); return Ok(In::Share(k, b)) }
+                Some(&k @ 0x15..=0x1b) => { b.remove(0); return Ok(In::Share(k, b)) }
                 _ => {} // something newer
             }
         }
@@ -63,7 +63,6 @@ pub fn write(mut s: TcpStream, rx: Receiver<Out>, mut way: Way) {
             Out::Other(t) => put(0x12, t.as_bytes()),
             Out::Pong(d) => put(0x14, &d),
             Out::Share(k, d) => put(k, &d),
-            Out::Bulk(d) => { let ok = put(0x18, &d); crate::share::written(); ok }
             Out::Move(mut t) => {
                 while let Ok(m) = rx.try_recv() { if let Out::Move(new) = m { t = new } else { held = Some(m); break } }
                 let ok = put(0x12, t.as_bytes());
