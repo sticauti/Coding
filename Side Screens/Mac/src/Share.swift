@@ -171,7 +171,7 @@ final class Share {
         private var index = 0, handle: FileHandle?, temp: URL?, got: Int64 = 0, hash = SHA256()
         private(set) var saved: [URL] = []
         init(_ id: UInt32, _ drop: Bool, _ c: Channel, _ f: [(String, Int64)], _ folder: URL, _ count: Int) {
-            self.id = id; self.drop = drop; channel = c; files = f; total = f.reduce(0) { $0 + $1.1 }; self.folder = folder; self.count = count
+            self.id = id; self.drop = drop; channel = c; files = f; total = f.reduce(0) { $0 &+ $1.1 }; self.folder = folder; self.count = count
         }
         struct Fault: Error {}
         private func open() throws {
@@ -213,7 +213,8 @@ final class Share {
         }
         let no = { (why: String) in log("share: declined an offer: \(why)"); c.send(.answer, self.json(["id": n, "go": false])) }
         guard getting[k] == nil, !list.isEmpty, list.count == (m["files"] as? [Any])?.count, list.count <= Share.mostFiles else { no("not a valid list"); return }
-        let total = list.reduce(Int64(0)) { $0 + $1.1 }
+        var total: Int64 = 0
+        for f in list { let (t, over) = total.addingReportingOverflow(f.1); guard !over else { no("sizes too large"); return }; total = t }
         try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         let free = (try? downloads.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
         guard free - total >= Share.spare else { no("not enough room on this Mac"); return }

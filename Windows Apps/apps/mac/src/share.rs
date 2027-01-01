@@ -300,8 +300,8 @@ fn offered(v: Value) {
     let drop = v["drop"].as_bool().unwrap_or(false);
     let list = v["files"].as_array().cloned().unwrap_or_default();
     let files: Vec<(String, u64)> = list.iter().filter_map(|f| Some((f["name"].as_str()?.to_string(), f["size"].as_u64()?))).collect();
-    let total: u64 = files.iter().map(|f| f.1).sum();
     let no = |why: &str| { log(&format!("Sharing: declined an offer: {why}")); answer(id, false) };
+    let Some(total) = files.iter().try_fold(0u64, |a, f| a.checked_add(f.1)) else { return no("sizes too large") };
     if files.is_empty() || files.len() != list.len() || files.len() > MOST_FILES || with(|s| s.getting.contains_key(&id)) { return no("not a valid list") }
     let folder = if drop { DROP_AT.lock().unwrap().take().filter(|(t, _)| t.elapsed() < Duration::from_secs(30)).map(|d| d.1).unwrap_or_else(downloads) } else { downloads() };
     let _ = std::fs::create_dir_all(&folder);

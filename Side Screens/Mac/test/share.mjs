@@ -81,7 +81,8 @@ await give(L, 12, [['long.txt', a]], {more: true}); ans = await L.next(0x17); aw
 ok('more bytes than offered stop it too', ans?.go === false && !fs.existsSync(down + '/long.txt') && !temps().length);
 await give(L, 13, [['stopped.txt', a]], {stopAt: 262144}); await wait(400); ok('a stop from the PC leaves nothing', !fs.existsSync(down + '/stopped.txt') && !temps().length);
 L.send(0x16, JSON.stringify({id: 14, files: [{name: 'x', size: 1e18}]})); ans = await L.next(0x17); ok('an offer too big for the disk is declined', ans?.go === false);
-for (const j of ['rubbish', '{"id":-1}', '{"id":15,"files":[{"name":3,"size":1}]}', '{"id":16,"files":[]}']) L.send(0x16, j);
+L.send(0x16, '{"id":15,"files":[{"name":"a","size":4611686018427387904},{"name":"b","size":4611686018427387904}]}'); ans = await L.next(0x17); ok('sizes that add up past the largest number are declined, no crash', ans?.go === false && app.exitCode === null);
+for (const j of ['rubbish', '{"id":-1}', '{"id":16,"files":[{"name":3,"size":1}]}', '{"id":17,"files":[]}']) L.send(0x16, j);
 L.send(0x18, Buffer.from([0, 0])); L.send(0x19, u32(999)); L.send(0x1a, Buffer.alloc(0)); await wait(400);
 ok('broken sharing messages do no harm', !L.c.closed && app.exitCode === null);
 
